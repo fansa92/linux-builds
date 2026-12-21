@@ -544,6 +544,9 @@ jobs:
           # 手动链接测试已证明 libssl 可用
           # gl_cv_var___daylight: gnulib 的 __daylight 宏与 mingw-w64 UCRT
           # time.h 冲突（daylight redeclared），预置为 __daylight 跳过该 define
+          # LIBS 置于链接行尾：libcrypto 的 winstore 对象引用 crypt32 Cert* API，
+          # -lcrypt32 必须排在 libcrypto 之后（静态链接顺序）
+          export LIBS="-lcrypt32"
           ./configure $opts ac_cv_libssl=yes gl_cv_var___daylight=__daylight
           make -j"$(nproc)"
 
