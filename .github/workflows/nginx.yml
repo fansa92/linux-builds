@@ -98,6 +98,13 @@ jobs:
           set -eu
           prefix="$GITHUB_WORKSPACE/static-libs"
           jobs="$(getconf _NPROCESSORS_ONLN)"
+          # OpenSSL 3.5.10 先静态编到 static-libs：nginx --with-openssl 的
+          # no-shared 会被第三方模块靠后的 -lssl/-lcrypto + ld-opt 的 -Bdynamic
+          # 抢成系统共享库，故改预编 .a 再在 ld-opt 的 -Bstatic 段显式链入
+          cd "$GITHUB_WORKSPACE/openssl-src"
+          ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+          make -j"$jobs"
+          make install_sw
           cd "$GITHUB_WORKSPACE/libxml2-2.14.6"
           ./configure --prefix="$prefix" --disable-shared --enable-static \
             --without-python --without-icu --without-readline --without-http --without-ftp
@@ -117,11 +124,10 @@ jobs:
           cd nginx-src
           extra=()
           if [ "${{ matrix.os_name }}" = linux ]; then
-            extra=(--with-openssl="$GITHUB_WORKSPACE/openssl-src" --with-openssl-opt=no-shared
-                   --with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
+            extra=(--with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
                    --with-file-aio
                    "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2"
-                   "--with-ld-opt=-L$GITHUB_WORKSPACE/static-libs/lib -Wl,-Bstatic -lexslt -lxslt -lxml2 -ljansson -Wl,-Bdynamic -llzma -lm -ldl -lpthread")
+                   "--with-ld-opt=-L$GITHUB_WORKSPACE/static-libs/lib -Wl,-Bstatic -lssl -lcrypto -lexslt -lxslt -lxml2 -ljansson -Wl,-Bdynamic -llzma -lm -ldl -lpthread")
           else
             # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
             ssl=$(brew --prefix openssl@3); pcre=$(brew --prefix pcre2)
@@ -174,7 +180,13 @@ jobs:
           set -eu
           ./nginx-src/objs/nginx -V 2>&1 | tee version.txt
           grep -q 'built with OpenSSL 3\.5' version.txt
-          if [ "${{ matrix.os_name }}" = linux ]; then ! ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2'; fi
+          if [ "${{ matrix.os_name }}" = linux ]; then
+            ldd nginx-src/objs/nginx
+            if ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2'; then
+              echo '::error::仍有动态链接的 ssl/crypto/xml2/jansson/pcre2'
+              exit 1
+            fi
+          fi
           out="nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}"
           cp nginx-src/objs/nginx "$out"
           strip "$out" || true
