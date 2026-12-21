@@ -89,7 +89,7 @@ jobs:
           cd nginx-src
           extra=""
           if [ "${{ matrix.os_name }}" = linux ]; then
-            extra="--with-openssl=$GITHUB_WORKSPACE/openssl-src --with-file-aio"
+            extra="--with-openssl=$GITHUB_WORKSPACE/openssl-src --with-openssl-opt=no-shared --with-file-aio --with-ld-opt=-Wl,-Bstatic,-lxml2,-lxslt,-ljansson,-lpcre2-8,-lz,-Wl,-Bdynamic"
           else
             # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
             ssl=$(brew --prefix openssl@3); pcre=$(brew --prefix pcre2)
@@ -131,6 +131,7 @@ jobs:
           set -eu
           ./nginx-src/objs/nginx -V 2>&1 | tee version.txt
           grep -q 'built with OpenSSL 3\.5' version.txt
+          if [ "${{ matrix.os_name }}" = linux ]; then ! ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2'; fi
           out="nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}"
           cp nginx-src/objs/nginx "$out"
           strip "$out" || true
