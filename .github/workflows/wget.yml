@@ -23,6 +23,15 @@ on:
         required: false
         type: boolean
         default: false
+      platform:
+        description: '构建平台（调试 Windows 时选 windows 只跑 Windows job）'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - windows
 
 permissions:
   contents: write
@@ -39,11 +48,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-latest,    arch: x86_64,  os_name: linux }
-          - { runner: ubuntu-24.04-arm, arch: aarch64, os_name: linux }
-          - { runner: windows-latest,   arch: x86_64,  os_name: windows }
-          # - { runner: windows-11-arm, arch: arm64,   os_name: windows }
+        include: ${{ fromJSON(inputs.platform == 'linux' && '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]' || inputs.platform == 'windows' && '[{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]' || '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"},{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]') }}
+        # windows arm64 留位: { runner: windows-11-arm, arch: arm64, os_name: windows }
     steps:
       - name: Install build deps (Linux)
         if: matrix.os_name == 'linux'
@@ -67,6 +73,8 @@ jobs:
             xz
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-gettext-tools
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-zlib
@@ -179,6 +187,8 @@ jobs:
           mv "expat-${EXPAT_VERSION}" expat-src
           dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
           mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
+          dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
+          mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
           dl libffi.tar.gz "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz"
           mv "libffi-${LIBFFI_VERSION}" libffi-src
           dl glib.tar.xz "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz"
@@ -355,8 +365,12 @@ jobs:
           LIBMETALINK_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
             "https://api.github.com/repos/metalink-dev/libmetalink/releases/latest" \
             | grep -oE '"tag_name": *"[^"]+"' | sed -E 's/.*release-//; s/"$//')
+          LIBPROXY_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/libproxy/libproxy/releases/latest" \
+            | grep -oE '"tag_name": *"[^"]+"' | sed -E 's/.*"([0-9][^"]*)"$/\1/')
           echo "GPGME_VERSION=$GPGME_VERSION" > versions.env
           echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION" >> versions.env
+          echo "LIBPROXY_VERSION=$LIBPROXY_VERSION" >> versions.env
           dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（符号链接），继续"; }
           dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
           mv "wget-${{ inputs.version }}" wget-src
@@ -364,6 +378,8 @@ jobs:
           mv "gpgme-${GPGME_VERSION}" gpgme-src
           dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
           mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
+          dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
+          mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
           # 版本表：MSYS2 包实际版本（去掉包修订后缀）
           : > lib-rows.txt
           pkg_row() {  # $1=显示名 $2=包名
@@ -379,7 +395,6 @@ jobs:
           pkg_row c-ares c-ares
           pkg_row gettext-runtime gettext-runtime
           pkg_row libiconv libiconv
-          pkg_row libproxy libproxy
           pkg_row glib glib2
           pkg_row libffi libffi
           pkg_row libgpg-error libgpg-error
@@ -387,8 +402,9 @@ jobs:
           pkg_row expat expat
           echo "| gpgme | $GPGME_VERSION | 源码编译 | Windows |" >> lib-rows.txt
           echo "| libmetalink | $LIBMETALINK_VERSION | 源码编译 | Windows |" >> lib-rows.txt
+          echo "| libproxy | $LIBPROXY_VERSION | 源码编译 | Windows |" >> lib-rows.txt
           cat lib-rows.txt
-          ls /ucrt64/lib/libproxy.a /ucrt64/lib/libssl.a
+          ls /ucrt64/lib/libssl.a
 
       - name: Build gpgme + libmetalink from source [windows]
         if: matrix.os_name == 'windows'
@@ -418,6 +434,32 @@ jobs:
           make -j"$jobs" && make install
           cd ..
           ls "$prefix/lib"/*.a
+
+      - name: Build libproxy from source (optional) [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        continue-on-error: true
+        run: |
+          set -eu
+          . ./versions.env
+          prefix="$PWD/static-libs"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          export PATH="/ucrt64/bin:$PATH"
+          echo "== libproxy $LIBPROXY_VERSION (MSYS2 预编译包 backend 无静态库，源码编)"
+          sed -i 's/shared_library(/both_libraries(/' libproxy-src/src/backend/meson.build
+          meson setup libproxy-build libproxy-src \
+            --prefix="$prefix" --libdir=lib --default-library=static \
+            -Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
+            -Dconfig-osx=false -Dconfig-sysconfig=false -Dpacrunner-duktape=false \
+            -Dvapi=false -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false
+          meson compile -C libproxy-build -j "$(nproc)"
+          meson install -C libproxy-build
+          cp "$prefix"/lib/libproxy/libpxbackend-1.0.a "$prefix/lib/" 2>/dev/null || true
+          rm -f "$prefix"/lib/libproxy.dll.a "$prefix"/lib/libproxy/*.dll.a \
+                "$prefix"/bin/libproxy*.dll "$prefix"/bin/libpxbackend*.dll
+          ls "$prefix/lib/libproxy.a" "$prefix/lib/libpxbackend-1.0.a"
+          echo "LIBPROXY_OK=1" >> versions.env
+          echo "libproxy stack OK"
 
       # ---------- wget 本体（两平台脚本分开写，shell 不同） ----------
       - name: Build wget [linux]
@@ -484,17 +526,18 @@ jobs:
           opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=/ucrt64 \
             --with-libpsl --with-cares --enable-nls --with-libintl-prefix=/ucrt64 \
             --disable-rpath --with-metalink --with-gpgme-prefix=$prefix"
-          if [ -f /ucrt64/lib/libproxy.a ]; then
+          if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
-            backend=""
-            [ -f /ucrt64/lib/libpxbackend-1.0.a ] && backend="-lpxbackend-1.0"
-            export LIBPROXY_CFLAGS="-I/ucrt64/include/libproxy $(pkg-config --cflags gobject-2.0)"
-            export LIBPROXY_LIBS="-L/ucrt64/lib -lproxy $backend $(pkg-config --static --libs gio-2.0 gobject-2.0)"
-            echo "libproxy: enabled (backend static: ${backend:-none})"
+            export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
+            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0)"
+            echo "libproxy: enabled"
           else
-            echo "::warning::MSYS2 无 libproxy 静态库，本次不启用 libproxy"
+            echo "::warning::libproxy 未编成，本次不启用 libproxy"
           fi
-          ./configure $opts
+          # configure 的 libssl 测试调用 SSL_library_init（OpenSSL 4 已删，
+          # MSYS2 的 OpenSSL 又是 no-deprecated 构建），预置缓存变量跳过该测试；
+          # 手动链接测试已证明 libssl 可用
+          ./configure $opts ac_cv_libssl=yes
           make -j"$(nproc)"
 
       - name: Verify and package [linux]
@@ -559,6 +602,7 @@ jobs:
 
   release:
     name: Publish Release
+    if: inputs.platform == 'all'
     needs: build
     runs-on: ubuntu-latest
     steps:
