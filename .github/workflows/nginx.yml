@@ -87,14 +87,14 @@ jobs:
         run: |
           set -eu
           cd nginx-src
-          extra=""
+          extra=()
           if [ "${{ matrix.os_name }}" = linux ]; then
-            extra="--with-openssl=$GITHUB_WORKSPACE/openssl-src --with-openssl-opt=no-shared --with-file-aio --with-ld-opt=-Wl,-Bstatic,-lxml2,-lxslt,-ljansson,-lpcre2-8,-lz,-Wl,-Bdynamic"
+            extra=(--with-openssl="$GITHUB_WORKSPACE/openssl-src" --with-openssl-opt=no-shared --with-file-aio "--with-ld-opt=-Wl,-Bstatic -lxml2 -lxslt -ljansson -lpcre2-8 -lz -Wl,-Bdynamic")
           else
             # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
             ssl=$(brew --prefix openssl@3); pcre=$(brew --prefix pcre2)
             rm -f "$ssl"/lib/*.dylib "$pcre"/lib/*.dylib
-            extra="--with-cc-opt=-I$ssl/include -I$pcre/include --with-ld-opt=-L$ssl/lib -L$pcre/lib"
+            extra=("--with-cc-opt=-I$ssl/include -I$pcre/include" "--with-ld-opt=-L$ssl/lib -L$pcre/lib")
           fi
           ./configure \
             --prefix=/usr/local/nginx \
@@ -115,8 +115,19 @@ jobs:
             --with-stream \
             --with-stream_ssl_module \
             --with-stream_realip_module \
+            --with-stream_ssl_preread_module \
+            --with-http_xslt_module \
+            --with-http_random_index_module \
+            --with-http_degradation_module \
+            --with-http_stub_status_module \
+            --with-http_json_module \
+            --with-control-api \
+            --with-mail \
+            --with-mail_ssl_module \
+            --with-compat \
+            --with-pcre-jit \
             --with-threads \
-            $extra \
+            "${extra[@]}" \
             --add-module=$GITHUB_WORKSPACE/modules/ngx_devel_kit \
             --add-module=$GITHUB_WORKSPACE/modules/njs/nginx \
             --add-module=$GITHUB_WORKSPACE/modules/nginx-auth-jwt \
