@@ -170,6 +170,7 @@ jobs:
         run: |
           set -eu
           cd nginx-src
+          export NJS_QUICKJS=NO
           extra=()
           linux_modules=()
           if [ "${{ matrix.os_name }}" = linux ]; then
