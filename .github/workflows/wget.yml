@@ -11,6 +11,10 @@ name: wget Release Build (static, latest libs)
 # wget 1.25.0 与 OpenSSL 4 只有一个不兼容点（SSLv3_client_method 被删），
 # 打 Gentoo/Debian 的一行补丁后三端统一用 OpenSSL latest。
 # 实际库版本写入 lib-rows-*.md，Release 说明以 Markdown 表格列出。
+# 编译缓存：actions/cache 缓存 static-libs prefix，key 含平台/架构与
+# versions.env+lib-rows.txt 哈希（即全部依赖库实际版本号），无 restore-keys，
+# 任一库版本变化必重编；命中跳过库的源码编译。save 在库编完后显式执行，
+# 避免失败轮次把半成品 prefix 写进缓存。
 
 on:
   workflow_dispatch:
@@ -199,8 +203,43 @@ jobs:
           mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
           cat lib-rows.txt
 
-      - name: Build static libraries [linux]
+      - name: Restore static-libs cache [linux]
         if: matrix.os_name == 'linux'
+        id: cache-linux
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: wget-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Cache hit fixups [linux]
+        if: matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit == 'true'
+        id: fixup-linux
+        shell: bash
+        run: |
+          set -eu
+          . ./versions.env
+          echo "static-libs 缓存命中，跳过依赖库源码编译"
+          # 补回原本在库构建步里追加的版本表行与标志
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          row expat "$EXPAT_VERSION"
+          row libgpg-error "$LIBGPG_ERROR_VERSION"
+          row libassuan "$LIBASSUAN_VERSION"
+          row gpgme "$GPGME_VERSION"
+          row libmetalink "$LIBMETALINK_VERSION"
+          echo "METALINK_OK=1" >> versions.env
+          if [ -f static-libs/lib/libproxy.a ] && [ -f static-libs/lib/libpxbackend-1.0.a ]; then
+            row libffi "$LIBFFI_VERSION"
+            row glib "$GLIB_VERSION"
+            row libproxy "$LIBPROXY_VERSION"
+            echo "LIBPROXY_OK=1" >> versions.env
+            echo "need_libproxy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "缓存里没有 libproxy，单独重编 libproxy 栈"
+            echo "need_libproxy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build static libraries [linux]
+        if: matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -eu
@@ -259,7 +298,7 @@ jobs:
           ls "$prefix/lib"/*.a
 
       - name: Build metalink stack [linux]
-        if: matrix.os_name == 'linux'
+        if: matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -eu
@@ -302,7 +341,7 @@ jobs:
           echo "metalink stack OK"
 
       - name: Build libproxy stack (optional) [linux]
-        if: matrix.os_name == 'linux'
+        if: matrix.os_name == 'linux' && (steps.cache-linux.outputs.cache-hit != 'true' || steps.fixup-linux.outputs.need_libproxy == 'true')
         shell: bash
         continue-on-error: true
         run: |
@@ -408,8 +447,31 @@ jobs:
           cat lib-rows.txt
           ls /ucrt64/lib/libssl.a
 
-      - name: Build gpgme + libmetalink from source [windows]
+      - name: Restore static-libs cache [windows]
         if: matrix.os_name == 'windows'
+        id: cache-windows
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: wget-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Cache hit fixups [windows]
+        if: matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit == 'true'
+        id: fixup-windows
+        shell: msys2 {0}
+        run: |
+          set -eu
+          echo "static-libs 缓存命中，跳过 gpgme/libmetalink 源码编译"
+          if [ -f static-libs/lib/libproxy.a ] && [ -f static-libs/lib/libpxbackend-1.0.a ]; then
+            echo "LIBPROXY_OK=1" >> versions.env
+            echo "need_libproxy=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "缓存里没有 libproxy，单独重编 libproxy"
+            echo "need_libproxy=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build gpgme + libmetalink from source [windows]
+        if: matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -eu
@@ -438,7 +500,7 @@ jobs:
           ls "$prefix/lib"/*.a
 
       - name: Build libproxy from source (optional) [windows]
-        if: matrix.os_name == 'windows'
+        if: matrix.os_name == 'windows' && (steps.cache-windows.outputs.cache-hit != 'true' || steps.fixup-windows.outputs.need_libproxy == 'true')
         shell: msys2 {0}
         continue-on-error: true
         run: |
@@ -464,6 +526,16 @@ jobs:
           ls "$prefix/lib/libproxy.a" "$prefix/lib/libpxbackend-1.0.a"
           echo "LIBPROXY_OK=1" >> versions.env
           echo "libproxy stack OK"
+
+      # 库全部编完后才写缓存，避免失败轮次缓存半成品 prefix；
+      # key 复用 restore 步的 cache-primary-key（此刻 versions.env 已追加
+      # 标志位，重新 hash 会与 restore 时不一致）
+      - name: Save static-libs cache
+        if: (matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true') || (matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true')
+        uses: actions/cache/save@v4
+        with:
+          path: static-libs
+          key: ${{ steps.cache-linux.outputs.cache-primary-key || steps.cache-windows.outputs.cache-primary-key }}
 
       # ---------- wget 本体（两平台脚本分开写，shell 不同） ----------
       - name: Build wget [linux]
