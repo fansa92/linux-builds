@@ -1,12 +1,10 @@
-name: nginx Release Build (static, OpenSSL 3.5)
+name: nginx Release Build (OpenSSL 3.5)
 
-# 单文件静态 nginx：Linux x86_64/aarch64/armv7/riscv64 + macOS arm64/x86_64
-# 构建参数照抄 jirutka/nginx-binaries（scripts/build-nginx + binaries.yml），
-# 差异：ALPINE_BRANCH v3.21 -> v3.23（OpenSSL 3.3 -> 3.5.x，支持 X25519MLKEM768 后量子），
-#       额外启用 http_v3 / gzip_static / sub / dav / addition / flv / mp4 / gunzip / slice，
-#       产物发本仓 Release 而非提交回 binaries 分支，sha1 -> sha256。
-# 模块清单与 jirutka 一致：njs、auth-jwt、keyval、ngx_devel_kit、echo、headers-more、set-misc
-# （版本取各仓库最新 tag，与 jirutka fetch-sources 同策略；auth-jwt 用 full tarball 带子模块）
+# 简单版：直接用 GitHub 默认 runner 原生编译，不用 Alpine/QEMU 交叉。
+# Linux: ubuntu-latest (x86_64) + ubuntu-24.04-arm (aarch64)
+# macOS: macos-latest (arm64) + macos-26-intel (x86_64)
+# OpenSSL 3.5 源码静态编入 nginx（Ubuntu 默认 3.0 无后量子 MLKEM；
+# macOS 用 Homebrew openssl@3 静态库），默认协商 X25519MLKEM768。
 
 on:
   workflow_dispatch:
@@ -30,8 +28,8 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ALPINE_BRANCH: v3.23
-  CFLAGS: -Os -fomit-frame-pointer -pipe
+  OPENSSL_VERSION: 3.5.10
+  # 第三方模块（取各仓库最新版本 tag，auth-jwt 用 kjdev fork 带子模块）
   NGINX_MODULES: >-
     nginx/njs
     kjdev/nginx-auth-jwt
@@ -42,203 +40,67 @@ env:
     openresty/set-misc-nginx-module
 
 jobs:
-  linux:
-    name: nginx-${{ inputs.version }}-${{ matrix.arch }}-linux
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: [x86_64, aarch64, armv7, riscv64]
-    steps:
-      - name: Fetch nginx and modules (latest tags)
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          fetch() {  # $1=owner/repo $2=destdir
-            tag=$(gh api "repos/$1/tags?per_page=100" --jq '[.[].name | select(test("^v?[0-9]+(\\.[0-9]+)+$"))] | max_by(sub("^v";"") | split(".") | map(tonumber))')
-            echo "$1 @ $tag"
-            if [ "$1" = "kjdev/nginx-auth-jwt" ]; then
-              url="https://github.com/$1/releases/download/$tag/nginx-auth-jwt-${tag#v}-full.tar.gz"
-            else
-              url="https://github.com/$1/archive/$tag.tar.gz"
-            fi
-            mkdir -p "$2" && curl -fsSL "$url" | tar --strip-components=1 -C "$2" -xz
-          }
-          mkdir -p src && cd src
-          curl -fsSL "https://nginx.org/download/nginx-${{ inputs.version }}.tar.gz" | tar xz
-          for m in $NGINX_MODULES; do fetch "$m" "mod-${m#*/}"; done
-          ls
-
-      - name: Install Alpine ${{ env.ALPINE_BRANCH }} for ${{ matrix.arch }}
-        uses: jirutka/setup-alpine@v1
-        with:
-          arch: ${{ matrix.arch }}
-          branch: ${{ env.ALPINE_BRANCH }}
-          packages: >-
-            build-base
-            jansson-dev
-            jansson-static
-            linux-headers
-            openssl-dev
-            openssl-libs-static
-            pcre2-dev
-            pcre2-static
-            zlib-dev
-            zlib-static
-
-      - name: Build nginx (static)
-        shell: alpine.sh {0}
-        run: |
-          set -eu
-          openssl version
-          cd src/nginx-${{ inputs.version }}
-          NJS_LIBXSLT=NO ./auto/configure \
-            --prefix="." \
-            --sbin-path="nginx" \
-            --conf-path="nginx.conf" \
-            --pid-path="nginx.pid" \
-            --lock-path="nginx.lock" \
-            --error-log-path=stderr \
-            --http-log-path=access.log \
-            --http-client-body-temp-path="client_body_temp" \
-            --http-proxy-temp-path="proxy_temp" \
-            --user=nobody \
-            --group=users \
-            --with-cc-opt="$CFLAGS" \
-            --with-ld-opt="-static -Wl,--as-needed" \
-            --with-debug \
-            --with-file-aio \
-            --with-threads \
-            --with-http_ssl_module \
-            --with-http_v2_module \
-            --with-http_v3_module \
-            --with-http_realip_module \
-            --with-http_auth_request_module \
-            --with-http_secure_link_module \
-            --with-http_gzip_static_module \
-            --with-http_gunzip_module \
-            --with-http_sub_module \
-            --with-http_addition_module \
-            --with-http_dav_module \
-            --with-http_flv_module \
-            --with-http_mp4_module \
-            --with-http_slice_module \
-            --with-stream \
-            --with-stream_ssl_module \
-            --with-stream_realip_module \
-            --with-stream_ssl_preread_module \
-            --add-module=../mod-njs/nginx \
-            --add-module=../mod-nginx-auth-jwt \
-            --add-module=../mod-nginx-keyval \
-            --add-module=../mod-ngx_devel_kit \
-            --add-module=../mod-echo-nginx-module \
-            --add-module=../mod-headers-more-nginx-module \
-            --add-module=../mod-set-misc-nginx-module
-          # 同 jirutka：不读系统 openssl.cnf（除非显式设 OPENSSL_CONF）
-          cat >> objs/ngx_auto_config.h <<'EOF'
-
-          #ifndef NGX_OPENSSL_NO_CONFIG
-          #define NGX_OPENSSL_NO_CONFIG  1
-          #endif
-          EOF
-          make -j"$(nproc)"
-          strip objs/nginx
-          file objs/nginx
-          ldd objs/nginx || true
-          ./objs/nginx -V 2>&1 | tee /tmp/nginx-V.txt
-          grep -q 'built with OpenSSL 3\.5' /tmp/nginx-V.txt
-          mkdir -p ../../artifact
-          install objs/nginx "../../artifact/nginx-${{ inputs.version }}-${{ matrix.arch }}-linux"
-
-      - name: Checksum
-        run: |
-          cd artifact
-          sha256sum * > SHA256SUMS-${{ matrix.arch }}-linux.txt
-          cat SHA256SUMS-${{ matrix.arch }}-linux.txt
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nginx-${{ matrix.arch }}-linux
-          path: artifact/*
-
-  macos:
-    name: nginx-${{ inputs.version }}-${{ matrix.arch }}-macos
-    runs-on: ${{ matrix.runs-on }}
+  build:
+    name: nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          # 与 jirutka/nginx-binaries 现行标签一致：arm64 用 macos-latest，
-          # Intel 用 macos-26-intel（macos-13 已退役，勿用）
-          - arch: arm64
-            runs-on: macos-latest
-            prefix: /opt/homebrew
-          - arch: x86_64
-            runs-on: macos-26-intel
-            prefix: /usr/local
+          - { runner: ubuntu-latest,    arch: x86_64,  os_name: linux }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, os_name: linux }
+          - { runner: macos-latest,     arch: arm64,   os_name: macos }
+          - { runner: macos-26-intel,   arch: x86_64,  os_name: macos }
     steps:
-      - name: Install dependencies
-        # brew openssl@3 现为 3.5.10，静态 .a 随包提供
-        run: brew install gsed jansson jq openssl@3 pcre2 zlib
+      - name: Install build deps (Linux)
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libpcre2-dev zlib1g-dev perl
 
-      - name: Fetch nginx and modules (latest tags)
+      - name: Install build deps (macOS)
+        if: matrix.os_name == 'macos'
+        run: brew install pcre2 openssl@3
+
+      - name: Fetch nginx, OpenSSL and modules
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          fetch() {
-            tag=$(gh api "repos/$1/tags?per_page=100" --jq '[.[].name | select(test("^v?[0-9]+(\\.[0-9]+)+$"))] | max_by(sub("^v";"") | split(".") | map(tonumber))')
-            echo "$1 @ $tag"
-            if [ "$1" = "kjdev/nginx-auth-jwt" ]; then
-              url="https://github.com/$1/releases/download/$tag/nginx-auth-jwt-${tag#v}-full.tar.gz"
-            else
-              url="https://github.com/$1/archive/$tag.tar.gz"
-            fi
-            mkdir -p "$2" && curl -fsSL "$url" | tar --strip-components=1 -C "$2" -xz
-          }
-          mkdir -p src && cd src
           curl -fsSL "https://nginx.org/download/nginx-${{ inputs.version }}.tar.gz" | tar xz
-          for m in $NGINX_MODULES; do fetch "$m" "mod-${m#*/}"; done
-          ls
+          mv "nginx-${{ inputs.version }}" nginx-src
+          if [ "${{ matrix.os_name }}" = linux ]; then
+            curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" | tar xz
+            mv "openssl-${OPENSSL_VERSION}" openssl-src
+          fi
+          mkdir modules
+          for repo in $NGINX_MODULES; do
+            name=$(basename "$repo")
+            tag=$(gh api "repos/$repo/tags?per_page=100" --jq '[.[].name | select(test("^v?[0-9]+(\\.[0-9]+)+$"))] | max_by(sub("^v";"") | split(".") | map(tonumber))')
+            echo "$repo @ $tag"
+            git clone --depth 1 --branch "$tag" --recurse-submodules --shallow-submodules \
+              "https://github.com/$repo.git" "modules/$name"
+          done
 
-      - name: Remove dylibs (force static linking, same as jirutka)
-        run: |
-          rm -f ${{ matrix.prefix }}/opt/jansson/lib/*.dylib
-          rm -f ${{ matrix.prefix }}/opt/openssl@3/lib/*.dylib
-          rm -f ${{ matrix.prefix }}/opt/pcre2/lib/*.dylib
-          rm -f ${{ matrix.prefix }}/opt/zlib/lib/*.dylib
-
-      - name: Build nginx
-        # macOS 无 -static 全静态（系统库必须动态），第三方库全静态链入；
-        # 模块清单与 Linux 一致，未裁剪；--with-file-aio 为 Linux 专属，macOS 不加
+      - name: Configure and build
         run: |
           set -eu
-          P=${{ matrix.prefix }}
-          $P/opt/openssl@3/bin/openssl version
-          cd src/nginx-${{ inputs.version }}
-          NJS_LIBXSLT=NO ./auto/configure \
-            --prefix="." \
-            --sbin-path="nginx" \
-            --conf-path="nginx.conf" \
-            --pid-path="nginx.pid" \
-            --lock-path="nginx.lock" \
-            --error-log-path=stderr \
-            --http-log-path=access.log \
-            --http-client-body-temp-path="client_body_temp" \
-            --http-proxy-temp-path="proxy_temp" \
-            --user=nobody \
-            --group=users \
-            --with-cc-opt="$CFLAGS -I$P/opt/jansson/include -I$P/opt/openssl@3/include -I$P/opt/pcre2/include -I$P/opt/zlib/include" \
-            --with-ld-opt="-L$P/opt/jansson/lib -L$P/opt/openssl@3/lib -L$P/opt/pcre2/lib -L$P/opt/zlib/lib" \
-            --with-debug \
-            --with-threads \
+          cd nginx-src
+          extra=""
+          if [ "${{ matrix.os_name }}" = linux ]; then
+            extra="--with-openssl=$GITHUB_WORKSPACE/openssl-src --with-file-aio"
+          else
+            # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
+            ssl=$(brew --prefix openssl@3); pcre=$(brew --prefix pcre2)
+            rm -f "$ssl"/lib/*.dylib "$pcre"/lib/*.dylib
+            extra="--with-cc-opt=-I$ssl/include -I$pcre/include --with-ld-opt=-L$ssl/lib -L$pcre/lib"
+          fi
+          ./configure \
+            --prefix=/usr/local/nginx \
             --with-http_ssl_module \
             --with-http_v2_module \
             --with-http_v3_module \
             --with-http_realip_module \
-            --with-http_auth_request_module \
-            --with-http_secure_link_module \
             --with-http_gzip_static_module \
             --with-http_gunzip_module \
             --with-http_sub_module \
@@ -247,71 +109,60 @@ jobs:
             --with-http_flv_module \
             --with-http_mp4_module \
             --with-http_slice_module \
+            --with-http_secure_link_module \
+            --with-http_auth_request_module \
             --with-stream \
             --with-stream_ssl_module \
             --with-stream_realip_module \
-            --with-stream_ssl_preread_module \
-            --add-module=../mod-njs/nginx \
-            --add-module=../mod-nginx-auth-jwt \
-            --add-module=../mod-nginx-keyval \
-            --add-module=../mod-ngx_devel_kit \
-            --add-module=../mod-echo-nginx-module \
-            --add-module=../mod-headers-more-nginx-module \
-            --add-module=../mod-set-misc-nginx-module
-          cat >> objs/ngx_auto_config.h <<'EOF'
+            --with-threads \
+            $extra \
+            --add-module=$GITHUB_WORKSPACE/modules/ngx_devel_kit \
+            --add-module=$GITHUB_WORKSPACE/modules/njs/nginx \
+            --add-module=$GITHUB_WORKSPACE/modules/nginx-auth-jwt \
+            --add-module=$GITHUB_WORKSPACE/modules/nginx-keyval \
+            --add-module=$GITHUB_WORKSPACE/modules/echo-nginx-module \
+            --add-module=$GITHUB_WORKSPACE/modules/headers-more-nginx-module \
+            --add-module=$GITHUB_WORKSPACE/modules/set-misc-nginx-module
+          make -j"$(getconf _NPROCESSORS_ONLN)"
 
-          #ifndef NGX_OPENSSL_NO_CONFIG
-          #define NGX_OPENSSL_NO_CONFIG  1
-          #endif
-          EOF
-          make -j"$(sysctl -n hw.ncpu)"
-          strip objs/nginx
-          file objs/nginx
-          otool -L objs/nginx
-          ./objs/nginx -V 2>&1 | tee /tmp/nginx-V.txt
-          grep -q 'built with OpenSSL 3\.5' /tmp/nginx-V.txt
-          mkdir -p ../../artifact
-          install objs/nginx "../../artifact/nginx-${{ inputs.version }}-${{ matrix.arch }}-macos"
-
-      - name: Checksum
+      - name: Verify OpenSSL 3.5 and package
         run: |
-          cd artifact
-          shasum -a 256 * > SHA256SUMS-${{ matrix.arch }}-macos.txt
-          cat SHA256SUMS-${{ matrix.arch }}-macos.txt
+          set -eu
+          ./nginx-src/objs/nginx -V 2>&1 | tee version.txt
+          grep -q 'built with OpenSSL 3\.5' version.txt
+          out="nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}"
+          cp nginx-src/objs/nginx "$out"
+          strip "$out" || true
+          shasum -a 256 "$out" > "$out.sha256" 2>/dev/null || sha256sum "$out" > "$out.sha256"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: nginx-${{ matrix.arch }}-macos
-          path: artifact/*
+          name: nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+          path: |
+            nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+            nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}.sha256
+          if-no-files-found: error
 
   release:
     name: Publish Release
-    needs: [linux, macos]
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          path: artifact
+          path: dist
           merge-multiple: true
-
       - name: Merge checksums
         run: |
-          cd artifact
-          cat SHA256SUMS-*.txt | sort -k2 > SHA256SUMS.txt
-          rm SHA256SUMS-*.txt
-          ls -lah && cat SHA256SUMS.txt
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+          cd dist
+          cat *.sha256 > SHA256SUMS.txt
+          ls -la
+      - uses: softprops/action-gh-release@v2
         with:
           tag_name: nginx-${{ inputs.version }}
-          name: nginx ${{ inputs.version }} (static, OpenSSL 3.5)
+          name: nginx ${{ inputs.version }} (OpenSSL 3.5)
           prerelease: ${{ inputs.prerelease }}
-          files: artifact/*
+          files: dist/*
           body: |
-            静态单文件 nginx ${{ inputs.version }}，OpenSSL 3.5.x（支持 X25519MLKEM768 后量子密钥交换）。
-            Linux: x86_64 / aarch64 / armv7 / riscv64（Alpine 3.23 全静态）
-            macOS: arm64 / x86_64（第三方库静态，系统库动态）
-            模块: njs, auth-jwt, keyval, ngx_devel_kit, echo, headers-more, set-misc,
-            http_ssl/v2/v3, stream(+ssl/preread), realip, gzip_static, sub, dav 等。
-            开后量子：ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;
+            nginx ${{ inputs.version }}，OpenSSL 3.5 静态编入，支持 X25519MLKEM768 后量子。
+            Linux x86_64/aarch64、macOS arm64/x86_64。
