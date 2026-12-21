@@ -328,8 +328,9 @@ jobs:
             -Dvapi=false -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false
           meson compile -C libproxy-build -j "$jobs"
           meson install -C libproxy-build
-          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so*
-          ls "$prefix/lib/libproxy.a" "$prefix"/lib/libpxbackend*.a
+          cp "$prefix"/lib/libproxy/libpxbackend-1.0.a "$prefix/lib/"
+          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libproxy/libpxbackend*.so*
+          ls "$prefix/lib/libproxy.a" "$prefix/lib/libpxbackend-1.0.a"
           row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
           row libffi "$LIBFFI_VERSION"
           row glib "$GLIB_VERSION"
@@ -469,6 +470,14 @@ jobs:
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:/ucrt64/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
           export PATH="$prefix/bin:/ucrt64/bin:$PATH"
+          ls -la /ucrt64/lib/libssl.a /ucrt64/lib/libcrypto.a /ucrt64/lib/libproxy.a || true
+          pkg-config --static --libs openssl || true
+          printf '#include <openssl/ssl.h>\nint main(void){return SSL_connect(0);}\n' > /tmp/ssltest.c
+          gcc /tmp/ssltest.c -o /tmp/ssltest.exe $CPPFLAGS $LDFLAGS \
+            -lssl -lcrypto -lws2_32 -lcrypt32 -ladvapi32 -luser32 -lgdi32 -lbcrypt \
+            && echo "manual libssl link OK" || echo "::warning::manual libssl link FAILED"
+          export OPENSSL_CFLAGS="-I/ucrt64/include"
+          export OPENSSL_LIBS="-L/ucrt64/lib -lssl -lcrypto -lws2_32 -lcrypt32 -ladvapi32 -luser32 -lgdi32 -lbcrypt"
           cd wget-src
           sed -i 's|#ifndef OPENSSL_NO_SSL3_METHOD|#if !defined OPENSSL_NO_SSL3_METHOD \&\& OPENSSL_VERSION_NUMBER < 0x40000000L|' src/openssl.c
           grep -n 'OPENSSL_VERSION_NUMBER < 0x40000000L' src/openssl.c
