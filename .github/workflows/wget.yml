@@ -73,6 +73,8 @@ jobs:
         with:
           msystem: UCRT64
           update: false
+          # 缓存 MSYS2 安装与 pacman 下载的预编译包（默认即 true，显式写明）
+          cache: true
           install: >-
             base-devel
             curl
