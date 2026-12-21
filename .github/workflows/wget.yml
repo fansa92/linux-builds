@@ -533,7 +533,8 @@ jobs:
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
             export LIBPROXY_CFLAGS="-I$prefix/include/libproxy -DGLIB_STATIC_COMPILATION -DGOBJECT_STATIC_COMPILATION -DGIO_STATIC_COMPILATION -DGMODULE_STATIC_COMPILATION $(pkg-config --cflags gobject-2.0)"
-            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0)"
+            # gio 静态库引用 crypt32 的 Cert* API，pkg-config 未带，手动补尾
+            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0) -lcrypt32"
             echo "libproxy: enabled"
           else
             echo "::warning::libproxy 未编成，本次不启用 libproxy"
