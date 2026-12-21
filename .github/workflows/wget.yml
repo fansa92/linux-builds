@@ -507,7 +507,9 @@ jobs:
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
           export CPPFLAGS="-I$prefix/include -I/ucrt64/include"
-          export CFLAGS="-O2"
+          # GCC 14+ 把 incompatible-pointer-types 升为 error；wget host.c 的
+          # c-ares 路径把 gnulib rpl_timeval* 传给 winsock select（布局兼容），降回 warning
+          export CFLAGS="-O2 -Wno-error=incompatible-pointer-types"
           export LDFLAGS="-L$prefix/lib -L/ucrt64/lib -static"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:/ucrt64/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
