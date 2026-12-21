@@ -92,7 +92,10 @@ jobs:
               | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
               | sed -E "s/^$2-(.*)\.tar\.gz\$/\1/"
           }
-          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          # wget 1.25.0 与 OpenSSL 4 不兼容（SSLv3_client_method 已移除），取 3.5 系 latest
+          OPENSSL_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/openssl/openssl/tags?per_page=100" \
+            | $PY -c 'import json,sys,re; vs=[t["name"][8:] for t in json.load(sys.stdin) if re.fullmatch(r"openssl-3\.5\.\d+",t["name"])]; print(sorted(vs,key=lambda s:[int(x) for x in s.split(".")])[-1])')
           ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
           PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
           CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
@@ -131,7 +134,7 @@ jobs:
             echo "- c-ares $CARES_VERSION"
             echo "- gettext $GETTEXT_VERSION"
           } > lib-versions.txt
-          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（多为 Windows 符号链接），继续"; }
           dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
           mv "wget-${{ inputs.version }}" wget-src
           dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
@@ -196,7 +199,10 @@ jobs:
               | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
               | sed -E "s/^$2-(.*)\.tar\.gz\$/\1/"
           }
-          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          # wget 1.25.0 与 OpenSSL 4 不兼容（SSLv3_client_method 已移除），取 3.5 系 latest
+          OPENSSL_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/openssl/openssl/tags?per_page=100" \
+            | $PY -c 'import json,sys,re; vs=[t["name"][8:] for t in json.load(sys.stdin) if re.fullmatch(r"openssl-3\.5\.\d+",t["name"])]; print(sorted(vs,key=lambda s:[int(x) for x in s.split(".")])[-1])')
           ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
           PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
           CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
@@ -235,7 +241,7 @@ jobs:
             echo "- c-ares $CARES_VERSION"
             echo "- gettext $GETTEXT_VERSION"
           } > lib-versions.txt
-          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（多为 Windows 符号链接），继续"; }
           dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
           mv "wget-${{ inputs.version }}" wget-src
           dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
@@ -292,6 +298,8 @@ jobs:
           mkdir -p "$prefix"
           jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
           export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
           export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PATH="$prefix/bin:$PATH"
@@ -310,9 +318,9 @@ jobs:
           echo "== OpenSSL $OPENSSL_VERSION"
           cd openssl-src
           if [ "$OS_NAME" = windows ]; then
-            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads
+            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           else
-            ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+            ./config --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           fi
           make -j"$jobs"
           make install_sw
@@ -343,7 +351,7 @@ jobs:
           cmake -S c-ares-src -B c-ares-build \
             -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
             -DCARES_STATIC=ON -DCARES_SHARED=OFF \
-            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           cmake --build c-ares-build -j "$jobs"
           cmake --install c-ares-build
           echo "== gettext $GETTEXT_VERSION (libintl only)"
@@ -376,6 +384,8 @@ jobs:
           mkdir -p "$prefix"
           jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
           export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
           export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PATH="$prefix/bin:$PATH"
@@ -394,9 +404,9 @@ jobs:
           echo "== OpenSSL $OPENSSL_VERSION"
           cd openssl-src
           if [ "$OS_NAME" = windows ]; then
-            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads
+            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           else
-            ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+            ./config --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           fi
           make -j"$jobs"
           make install_sw
@@ -427,7 +437,7 @@ jobs:
           cmake -S c-ares-src -B c-ares-build \
             -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
             -DCARES_STATIC=ON -DCARES_SHARED=OFF \
-            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           cmake --build c-ares-build -j "$jobs"
           cmake --install c-ares-build
           echo "== gettext $GETTEXT_VERSION (libintl only)"
@@ -460,6 +470,8 @@ jobs:
           prefix="$PWD/static-libs"
           jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
           export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
           export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PATH="$prefix/bin:$PATH"
@@ -478,6 +490,9 @@ jobs:
           meson compile -C glib-build -j "$jobs"
           meson install -C glib-build
           echo "== libproxy $LIBPROXY_VERSION"
+          # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
+          sed -i 's/shared_library(/both_libraries(/' \
+            libproxy-src/src/backend/meson.build libproxy-src/src/libproxy/meson.build
           proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
             -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
             -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
@@ -490,6 +505,10 @@ jobs:
             --prefix="$prefix" --libdir=lib --default-library=static $proxy_opts
           meson compile -C libproxy-build -j "$jobs"
           meson install -C libproxy-build
+          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so* \
+                "$prefix"/lib/libproxy*.dll* "$prefix"/bin/libproxy*.dll* \
+                "$prefix"/bin/libpxbackend*.dll*
+          ls "$prefix"/lib/libproxy.a "$prefix"/lib/libpxbackend*.a
           {
             echo "- libffi $LIBFFI_VERSION"
             echo "- glib $GLIB_VERSION"
@@ -509,6 +528,8 @@ jobs:
           prefix="$PWD/static-libs"
           jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
           export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
           export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PATH="$prefix/bin:$PATH"
@@ -527,6 +548,9 @@ jobs:
           meson compile -C glib-build -j "$jobs"
           meson install -C glib-build
           echo "== libproxy $LIBPROXY_VERSION"
+          # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
+          sed -i 's/shared_library(/both_libraries(/' \
+            libproxy-src/src/backend/meson.build libproxy-src/src/libproxy/meson.build
           proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
             -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
             -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
@@ -539,6 +563,10 @@ jobs:
             --prefix="$prefix" --libdir=lib --default-library=static $proxy_opts
           meson compile -C libproxy-build -j "$jobs"
           meson install -C libproxy-build
+          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so* \
+                "$prefix"/lib/libproxy*.dll* "$prefix"/bin/libproxy*.dll* \
+                "$prefix"/bin/libpxbackend*.dll*
+          ls "$prefix"/lib/libproxy.a "$prefix"/lib/libpxbackend*.a
           {
             echo "- libffi $LIBFFI_VERSION"
             echo "- glib $GLIB_VERSION"
@@ -576,6 +604,8 @@ jobs:
           fi
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
+            export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
+            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0)"
             echo "libproxy: enabled"
           else
             echo "::warning::libproxy 栈未编成，本次不启用 libproxy"
@@ -612,6 +642,8 @@ jobs:
           fi
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
+            export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
+            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0)"
             echo "libproxy: enabled"
           else
             echo "::warning::libproxy 栈未编成，本次不启用 libproxy"
