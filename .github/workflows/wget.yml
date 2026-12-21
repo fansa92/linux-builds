@@ -101,6 +101,16 @@ jobs:
           CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
           LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
           LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
+          gnupg_latest() {
+            curl -fsSL "https://gnupg.org/ftp/gcrypt/$1/" \
+              | grep -oE "$1-[0-9]+(\.[0-9]+)+\.tar\.(gz|bz2)" \
+              | sed -E 's/\.tar\.(gz|bz2)$//' | sort -V | tail -1 | sed "s/^$1-//"
+          }
+          LIBGPG_ERROR_VERSION=$(gnupg_latest libgpg-error)
+          LIBASSUAN_VERSION=$(gnupg_latest libassuan)
+          GPGME_VERSION=$(gnupg_latest gpgme)
+          EXPAT_VERSION=$(gh_latest libexpat/libexpat | sed 's/^R_//; s/_/./g')
+          LIBMETALINK_VERSION=$(gh_latest metalink-dev/libmetalink | sed 's/^release-//')
           LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
           LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
           LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
@@ -123,6 +133,11 @@ jobs:
             echo "LIBIDN2_VERSION=$LIBIDN2_VERSION"
             echo "GETTEXT_VERSION=$GETTEXT_VERSION"
             echo "GLIB_VERSION=$GLIB_VERSION"
+            echo "LIBGPG_ERROR_VERSION=$LIBGPG_ERROR_VERSION"
+            echo "LIBASSUAN_VERSION=$LIBASSUAN_VERSION"
+            echo "GPGME_VERSION=$GPGME_VERSION"
+            echo "EXPAT_VERSION=$EXPAT_VERSION"
+            echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION"
           } > versions.env
           {
             echo "- OpenSSL $OPENSSL_VERSION"
@@ -160,6 +175,16 @@ jobs:
           # libproxy release 无资产，用 tag 源码包（meson 工程）
           dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
           mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
+          dl libgpg-error.tar.gz "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${LIBGPG_ERROR_VERSION}.tar.gz"
+          mv "libgpg-error-${LIBGPG_ERROR_VERSION}" libgpg-error-src
+          dl libassuan.tar.bz2 "https://gnupg.org/ftp/gcrypt/libassuan/libassuan-${LIBASSUAN_VERSION}.tar.bz2"
+          mv "libassuan-${LIBASSUAN_VERSION}" libassuan-src
+          dl gpgme.tar.bz2 "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-${GPGME_VERSION}.tar.bz2"
+          mv "gpgme-${GPGME_VERSION}" gpgme-src
+          dl expat.tar.gz "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VERSION//./_}/expat-${EXPAT_VERSION}.tar.gz"
+          mv "expat-${EXPAT_VERSION}" expat-src
+          dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
+          mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
           if [ "$OS_NAME" = windows ]; then
             LIBICONV_VERSION=$(gnu_latest libiconv libiconv)
             echo "LIBICONV_VERSION=$LIBICONV_VERSION" >> versions.env
@@ -208,6 +233,16 @@ jobs:
           CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
           LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
           LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
+          gnupg_latest() {
+            curl -fsSL "https://gnupg.org/ftp/gcrypt/$1/" \
+              | grep -oE "$1-[0-9]+(\.[0-9]+)+\.tar\.(gz|bz2)" \
+              | sed -E 's/\.tar\.(gz|bz2)$//' | sort -V | tail -1 | sed "s/^$1-//"
+          }
+          LIBGPG_ERROR_VERSION=$(gnupg_latest libgpg-error)
+          LIBASSUAN_VERSION=$(gnupg_latest libassuan)
+          GPGME_VERSION=$(gnupg_latest gpgme)
+          EXPAT_VERSION=$(gh_latest libexpat/libexpat | sed 's/^R_//; s/_/./g')
+          LIBMETALINK_VERSION=$(gh_latest metalink-dev/libmetalink | sed 's/^release-//')
           LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
           LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
           LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
@@ -230,6 +265,11 @@ jobs:
             echo "LIBIDN2_VERSION=$LIBIDN2_VERSION"
             echo "GETTEXT_VERSION=$GETTEXT_VERSION"
             echo "GLIB_VERSION=$GLIB_VERSION"
+            echo "LIBGPG_ERROR_VERSION=$LIBGPG_ERROR_VERSION"
+            echo "LIBASSUAN_VERSION=$LIBASSUAN_VERSION"
+            echo "GPGME_VERSION=$GPGME_VERSION"
+            echo "EXPAT_VERSION=$EXPAT_VERSION"
+            echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION"
           } > versions.env
           {
             echo "- OpenSSL $OPENSSL_VERSION"
@@ -267,6 +307,16 @@ jobs:
           # libproxy release 无资产，用 tag 源码包（meson 工程）
           dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
           mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
+          dl libgpg-error.tar.gz "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${LIBGPG_ERROR_VERSION}.tar.gz"
+          mv "libgpg-error-${LIBGPG_ERROR_VERSION}" libgpg-error-src
+          dl libassuan.tar.bz2 "https://gnupg.org/ftp/gcrypt/libassuan/libassuan-${LIBASSUAN_VERSION}.tar.bz2"
+          mv "libassuan-${LIBASSUAN_VERSION}" libassuan-src
+          dl gpgme.tar.bz2 "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-${GPGME_VERSION}.tar.bz2"
+          mv "gpgme-${GPGME_VERSION}" gpgme-src
+          dl expat.tar.gz "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VERSION//./_}/expat-${EXPAT_VERSION}.tar.gz"
+          mv "expat-${EXPAT_VERSION}" expat-src
+          dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
+          mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
           if [ "$OS_NAME" = windows ]; then
             LIBICONV_VERSION=$(gnu_latest libiconv libiconv)
             echo "LIBICONV_VERSION=$LIBICONV_VERSION" >> versions.env
@@ -320,7 +370,7 @@ jobs:
           if [ "$OS_NAME" = windows ]; then
             perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           else
-            ./config --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
+            ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared no-threads -fPIC
           fi
           make -j"$jobs"
           make install_sw
@@ -406,7 +456,7 @@ jobs:
           if [ "$OS_NAME" = windows ]; then
             perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
           else
-            ./config --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
+            ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared no-threads -fPIC
           fi
           make -j"$jobs"
           make install_sw
@@ -459,6 +509,62 @@ jobs:
           fi
           ls -la "$prefix/lib"/*.a
 
+      - name: Build metalink stack (expat + libgpg-error + libassuan + gpgme + libmetalink) [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          . ./versions.env
+          prefix="$PWD/static-libs"
+          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          echo "== expat $EXPAT_VERSION"
+          cmake -S expat-src -B expat-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+            -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF \
+            -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build expat-build -j "$jobs"
+          cmake --install expat-build
+          echo "== libgpg-error $LIBGPG_ERROR_VERSION"
+          cd libgpg-error-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libassuan $LIBASSUAN_VERSION"
+          cd libassuan-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath \
+            --with-libgpg-error-prefix="$prefix"
+          make -j"$jobs" && make install
+          cd ..
+          echo "== gpgme $GPGME_VERSION"
+          cd gpgme-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --with-libgpg-error-prefix="$prefix" --with-libassuan-prefix="$prefix" \
+            --enable-languages=cl --disable-gpg-test --disable-gpgsm-test \
+            --disable-g13-test --disable-gpgconf-test --disable-glibtest
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libmetalink $LIBMETALINK_VERSION"
+          cd libmetalink-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static
+          make -j"$jobs" && make install
+          cd ..
+          {
+            echo "- expat $EXPAT_VERSION"
+            echo "- libgpg-error $LIBGPG_ERROR_VERSION"
+            echo "- libassuan $LIBASSUAN_VERSION"
+            echo "- gpgme $GPGME_VERSION"
+            echo "- libmetalink $LIBMETALINK_VERSION"
+          } >> lib-versions.txt
+          echo "METALINK_OK=1" >> versions.env
+          echo "metalink stack OK"
+
       - name: Build libproxy stack (libffi + glib + libproxy, optional) [linux]
         if: matrix.os_name == 'linux'
         shell: bash
@@ -492,7 +598,7 @@ jobs:
           echo "== libproxy $LIBPROXY_VERSION"
           # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
           sed -i 's/shared_library(/both_libraries(/' \
-            libproxy-src/src/backend/meson.build libproxy-src/src/libproxy/meson.build
+            libproxy-src/src/backend/meson.build
           proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
             -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
             -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
@@ -516,6 +622,63 @@ jobs:
           } >> lib-versions.txt
           echo "LIBPROXY_OK=1" >> versions.env
           echo "libproxy stack OK"
+
+      - name: Build metalink stack (expat + libgpg-error + libassuan + gpgme + libmetalink) [windows]
+        if: matrix.os_name == 'windows'
+        continue-on-error: true
+        shell: msys2 {0}
+        run: |
+          set -eu
+          . ./versions.env
+          prefix="$PWD/static-libs"
+          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          echo "== expat $EXPAT_VERSION"
+          cmake -S expat-src -B expat-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+            -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF \
+            -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+          cmake --build expat-build -j "$jobs"
+          cmake --install expat-build
+          echo "== libgpg-error $LIBGPG_ERROR_VERSION"
+          cd libgpg-error-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libassuan $LIBASSUAN_VERSION"
+          cd libassuan-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath \
+            --with-libgpg-error-prefix="$prefix"
+          make -j"$jobs" && make install
+          cd ..
+          echo "== gpgme $GPGME_VERSION"
+          cd gpgme-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --with-libgpg-error-prefix="$prefix" --with-libassuan-prefix="$prefix" \
+            --enable-languages=cl --disable-gpg-test --disable-gpgsm-test \
+            --disable-g13-test --disable-gpgconf-test --disable-glibtest
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libmetalink $LIBMETALINK_VERSION"
+          cd libmetalink-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static
+          make -j"$jobs" && make install
+          cd ..
+          {
+            echo "- expat $EXPAT_VERSION"
+            echo "- libgpg-error $LIBGPG_ERROR_VERSION"
+            echo "- libassuan $LIBASSUAN_VERSION"
+            echo "- gpgme $GPGME_VERSION"
+            echo "- libmetalink $LIBMETALINK_VERSION"
+          } >> lib-versions.txt
+          echo "METALINK_OK=1" >> versions.env
+          echo "metalink stack OK"
 
       - name: Build libproxy stack (libffi + glib + libproxy, optional) [windows]
         if: matrix.os_name == 'windows'
@@ -550,7 +713,7 @@ jobs:
           echo "== libproxy $LIBPROXY_VERSION"
           # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
           sed -i 's/shared_library(/both_libraries(/' \
-            libproxy-src/src/backend/meson.build libproxy-src/src/libproxy/meson.build
+            libproxy-src/src/backend/meson.build
           proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
             -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
             -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
@@ -602,6 +765,12 @@ jobs:
           if [ "$OS_NAME" = windows ]; then
             opts="$opts --with-libintl-prefix=$prefix"
           fi
+          if [ "${METALINK_OK:-0}" = 1 ]; then
+            opts="$opts --with-metalink --with-gpgme-prefix=$prefix"
+            echo "metalink: enabled"
+          else
+            echo "::warning::metalink 栈未编成，本次不启用 metalink"
+          fi
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
             export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
@@ -640,6 +809,12 @@ jobs:
           if [ "$OS_NAME" = windows ]; then
             opts="$opts --with-libintl-prefix=$prefix"
           fi
+          if [ "${METALINK_OK:-0}" = 1 ]; then
+            opts="$opts --with-metalink --with-gpgme-prefix=$prefix"
+            echo "metalink: enabled"
+          else
+            echo "::warning::metalink 栈未编成，本次不启用 metalink"
+          fi
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
             export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
@@ -673,8 +848,10 @@ jobs:
             grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
           done
           if [ "$OS_NAME" = linux ]; then
+            grep -q -- '+metalink' version.txt || { echo '::error::缺少 +metalink'; exit 1; }
+            grep -q -- '+gpgme' version.txt || { echo '::error::缺少 +gpgme'; exit 1; }
             ldd "$out"
-            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libz\.so'; then
+            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libmetalink|libgpgme|libassuan|libgpg-error|libexpat|libz\.so'; then
               echo '::error::仍有动态链接的自编依赖库'
               exit 1
             fi
@@ -714,8 +891,10 @@ jobs:
             grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
           done
           if [ "$OS_NAME" = linux ]; then
+            grep -q -- '+metalink' version.txt || { echo '::error::缺少 +metalink'; exit 1; }
+            grep -q -- '+gpgme' version.txt || { echo '::error::缺少 +gpgme'; exit 1; }
             ldd "$out"
-            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libz\.so'; then
+            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libmetalink|libgpgme|libassuan|libgpg-error|libexpat|libz\.so'; then
               echo '::error::仍有动态链接的自编依赖库'
               exit 1
             fi
