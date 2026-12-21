@@ -39,10 +39,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-latest,    arch: x86_64,  os_name: linux,   shell: bash }
-          - { runner: ubuntu-24.04-arm, arch: aarch64, os_name: linux,   shell: bash }
-          - { runner: windows-latest,   arch: x86_64,  os_name: windows, shell: 'msys2 {0}' }
-          # - { runner: windows-11-arm, arch: arm64,   os_name: windows, shell: 'msys2 {0}' }
+          - { runner: ubuntu-latest,    arch: x86_64,  os_name: linux }
+          - { runner: ubuntu-24.04-arm, arch: aarch64, os_name: linux }
+          - { runner: windows-latest,   arch: x86_64,  os_name: windows }
+          # - { runner: windows-11-arm, arch: arm64,   os_name: windows }
     steps:
       - name: Install build deps (Linux)
         if: matrix.os_name == 'linux'
@@ -73,8 +73,9 @@ jobs:
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-gettext-tools
 
-      - name: Fetch wget and library sources (latest)
-        shell: ${{ matrix.shell }}
+      - name: Fetch wget and library sources (latest) [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -176,8 +177,113 @@ jobs:
           fi
           cat lib-versions.txt
 
-      - name: Build static libraries
-        shell: ${{ matrix.shell }}
+      - name: Fetch wget and library sources (latest) [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          PY=$(command -v python3 || command -v python)
+          OS_NAME="${{ matrix.os_name }}"
+          gh_latest() {
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$1/releases/latest" \
+              | $PY -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+          }
+          gnu_latest() {  # $1=ftp目录 $2=包名
+            curl -fsSL "https://ftp.gnu.org/gnu/$1/" \
+              | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
+              | sed -E "s/^$2-(.*)\.tar\.gz\$/\1/"
+          }
+          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
+          PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
+          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
+          LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
+          LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
+          LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
+          LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
+          LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
+          GETTEXT_VERSION=$(gnu_latest gettext gettext)
+          # glib 取最高稳定版（次版本号为偶数），解析 GNOME 官方 cache.json
+          GLIB_VERSION=$(curl -fsSL "https://download.gnome.org/sources/glib/cache.json" | $PY -c "
+          import json,sys
+          d=json.load(sys.stdin)[1]['glib']
+          vers=[v for v,x in d.items() if 'tar.xz' in x and int(v.split('.')[1])%2==0]
+          print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])")
+          {
+            echo "OPENSSL_VERSION=$OPENSSL_VERSION"
+            echo "ZLIB_VERSION=$ZLIB_VERSION"
+            echo "PCRE2_VERSION=$PCRE2_VERSION"
+            echo "CARES_VERSION=$CARES_VERSION"
+            echo "LIBPSL_VERSION=$LIBPSL_VERSION"
+            echo "LIBPROXY_VERSION=$LIBPROXY_VERSION"
+            echo "LIBFFI_VERSION=$LIBFFI_VERSION"
+            echo "LIBUNISTRING_VERSION=$LIBUNISTRING_VERSION"
+            echo "LIBIDN2_VERSION=$LIBIDN2_VERSION"
+            echo "GETTEXT_VERSION=$GETTEXT_VERSION"
+            echo "GLIB_VERSION=$GLIB_VERSION"
+          } > versions.env
+          {
+            echo "- OpenSSL $OPENSSL_VERSION"
+            echo "- zlib $ZLIB_VERSION"
+            echo "- libunistring $LIBUNISTRING_VERSION"
+            echo "- libidn2 $LIBIDN2_VERSION"
+            echo "- libpsl $LIBPSL_VERSION"
+            echo "- PCRE2 $PCRE2_VERSION"
+            echo "- c-ares $CARES_VERSION"
+            echo "- gettext $GETTEXT_VERSION"
+          } > lib-versions.txt
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
+          dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
+          mv "wget-${{ inputs.version }}" wget-src
+          dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+          mv "openssl-${OPENSSL_VERSION}" openssl-src
+          dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz"
+          mv "zlib-${ZLIB_VERSION}" zlib-src
+          dl libunistring.tar.gz "https://ftp.gnu.org/gnu/libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.gz"
+          mv "libunistring-${LIBUNISTRING_VERSION}" libunistring-src
+          dl libidn2.tar.gz "https://ftp.gnu.org/gnu/libidn/libidn2-${LIBIDN2_VERSION}.tar.gz"
+          mv "libidn2-${LIBIDN2_VERSION}" libidn2-src
+          dl libpsl.tar.gz "https://github.com/rockdaboot/libpsl/releases/download/${LIBPSL_VERSION}/libpsl-${LIBPSL_VERSION}.tar.gz"
+          mv "libpsl-${LIBPSL_VERSION}" libpsl-src
+          dl pcre2.tar.gz "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz"
+          mv "pcre2-${PCRE2_VERSION}" pcre2-src
+          dl c-ares.tar.gz "https://github.com/c-ares/c-ares/releases/download/v${CARES_VERSION}/c-ares-${CARES_VERSION}.tar.gz"
+          mv "c-ares-${CARES_VERSION}" c-ares-src
+          dl gettext.tar.gz "https://ftp.gnu.org/gnu/gettext/gettext-${GETTEXT_VERSION}.tar.gz"
+          mv "gettext-${GETTEXT_VERSION}" gettext-src
+          dl libffi.tar.gz "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz"
+          mv "libffi-${LIBFFI_VERSION}" libffi-src
+          dl glib.tar.xz "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz"
+          mv "glib-${GLIB_VERSION}" glib-src
+          # libproxy release 无资产，用 tag 源码包（meson 工程）
+          dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
+          mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
+          if [ "$OS_NAME" = windows ]; then
+            LIBICONV_VERSION=$(gnu_latest libiconv libiconv)
+            echo "LIBICONV_VERSION=$LIBICONV_VERSION" >> versions.env
+            echo "- libiconv $LIBICONV_VERSION" >> lib-versions.txt
+            dl libiconv.tar.gz "https://ftp.gnu.org/gnu/libiconv/libiconv-${LIBICONV_VERSION}.tar.gz"
+            mv "libiconv-${LIBICONV_VERSION}" libiconv-src
+          else
+            # libuuid 来自 util-linux，解析 kernel.org 目录取最新
+            UL_DIR=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/" \
+              | grep -oE 'v2\.[0-9]+' | sort -V | tail -1)
+            UTIL_LINUX_VERSION=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/" \
+              | grep -oE 'util-linux-2\.[0-9]+\.[0-9]+\.tar\.xz' | sort -V | tail -1 \
+              | sed -E 's/^util-linux-(.*)\.tar\.xz$/\1/')
+            echo "UTIL_LINUX_VERSION=$UTIL_LINUX_VERSION" >> versions.env
+            echo "- libuuid $UTIL_LINUX_VERSION (util-linux)" >> lib-versions.txt
+            dl util-linux.tar.xz "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/util-linux-${UTIL_LINUX_VERSION}.tar.xz"
+            mv "util-linux-${UTIL_LINUX_VERSION}" util-linux-src
+          fi
+          cat lib-versions.txt
+
+      - name: Build static libraries [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
         run: |
           set -eu
           . ./versions.env
@@ -259,8 +365,93 @@ jobs:
           fi
           ls -la "$prefix/lib"/*.a
 
-      - name: Build libproxy stack (libffi + glib + libproxy, optional)
-        shell: ${{ matrix.shell }}
+      - name: Build static libraries [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          . ./versions.env
+          OS_NAME="${{ matrix.os_name }}"
+          prefix="$PWD/static-libs"
+          mkdir -p "$prefix"
+          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          export CPPFLAGS="-I$prefix/include"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          if [ "$OS_NAME" = windows ]; then
+            echo "== libiconv $LIBICONV_VERSION"
+            cd libiconv-src
+            ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
+            make -j"$jobs" && make install
+            cd ..
+          fi
+          echo "== zlib $ZLIB_VERSION"
+          cd zlib-src
+          ./configure --prefix="$prefix" --static
+          make -j"$jobs" && make install
+          cd ..
+          echo "== OpenSSL $OPENSSL_VERSION"
+          cd openssl-src
+          if [ "$OS_NAME" = windows ]; then
+            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads
+          else
+            ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+          fi
+          make -j"$jobs"
+          make install_sw
+          cd ..
+          echo "== libunistring $LIBUNISTRING_VERSION"
+          cd libunistring-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libidn2 $LIBIDN2_VERSION"
+          cd libidn2-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --disable-doc --disable-rpath
+          make -j"$jobs" && make install
+          cd ..
+          echo "== libpsl $LIBPSL_VERSION"
+          cd libpsl-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --enable-runtime=libidn2 --disable-man --disable-gtk-doc-html --disable-rpath
+          make -j"$jobs" && make install
+          cd ..
+          echo "== PCRE2 $PCRE2_VERSION"
+          cd pcre2-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --enable-jit
+          make -j"$jobs" && make install
+          cd ..
+          echo "== c-ares $CARES_VERSION"
+          cmake -S c-ares-src -B c-ares-build \
+            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+            -DCARES_STATIC=ON -DCARES_SHARED=OFF \
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF
+          cmake --build c-ares-build -j "$jobs"
+          cmake --install c-ares-build
+          echo "== gettext $GETTEXT_VERSION (libintl only)"
+          cd gettext-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --disable-java --disable-csharp --disable-openmp --without-emacs
+          make -C gettext-runtime -j"$jobs"
+          make -C gettext-runtime install
+          cd ..
+          if [ "$OS_NAME" = linux ]; then
+            echo "== libuuid $UTIL_LINUX_VERSION (util-linux)"
+            cd util-linux-src
+            ./configure --prefix="$prefix" --disable-all-programs --enable-libuuid \
+              --disable-shared --enable-static --disable-nls --without-python \
+              --disable-libmount --disable-libblkid --disable-libsmartcols \
+              --disable-libfdisk --disable-liblastlog2 --disable-bash-completion
+            make -j"$jobs" && make install
+            cd ..
+          fi
+          ls -la "$prefix/lib"/*.a
+
+      - name: Build libproxy stack (libffi + glib + libproxy, optional) [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
         continue-on-error: true
         run: |
           set -eu
@@ -307,8 +498,58 @@ jobs:
           echo "LIBPROXY_OK=1" >> versions.env
           echo "libproxy stack OK"
 
-      - name: Build wget
-        shell: ${{ matrix.shell }}
+      - name: Build libproxy stack (libffi + glib + libproxy, optional) [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        continue-on-error: true
+        run: |
+          set -eu
+          . ./versions.env
+          OS_NAME="${{ matrix.os_name }}"
+          prefix="$PWD/static-libs"
+          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          export CPPFLAGS="-I$prefix/include"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          echo "== libffi $LIBFFI_VERSION"
+          cd libffi-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-docs
+          make -j"$jobs" && make install
+          cd ..
+          echo "== glib $GLIB_VERSION"
+          meson setup glib-build glib-src \
+            --prefix="$prefix" --libdir=lib --default-library=static \
+            -Dtests=false -Dintrospection=disabled -Dselinux=disabled \
+            -Dxattr=false -Dlibmount=disabled -Dnls=disabled \
+            -Dsysprof=disabled -Ddtrace=false -Dsystemtap=false \
+            -Dglib_debug=disabled -Dman-pages=disabled -Ddocumentation=false
+          meson compile -C glib-build -j "$jobs"
+          meson install -C glib-build
+          echo "== libproxy $LIBPROXY_VERSION"
+          proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
+            -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
+            -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
+          if [ "$OS_NAME" = windows ]; then
+            proxy_opts="$proxy_opts -Dconfig-sysconfig=false"
+          else
+            proxy_opts="$proxy_opts -Dconfig-windows=false"
+          fi
+          meson setup libproxy-build libproxy-src \
+            --prefix="$prefix" --libdir=lib --default-library=static $proxy_opts
+          meson compile -C libproxy-build -j "$jobs"
+          meson install -C libproxy-build
+          {
+            echo "- libffi $LIBFFI_VERSION"
+            echo "- glib $GLIB_VERSION"
+            echo "- libproxy $LIBPROXY_VERSION"
+          } >> lib-versions.txt
+          echo "LIBPROXY_OK=1" >> versions.env
+          echo "libproxy stack OK"
+
+      - name: Build wget [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
         run: |
           set -eu
           . ./versions.env
@@ -342,8 +583,86 @@ jobs:
           ./configure $opts
           make -j"$jobs"
 
-      - name: Verify and package
-        shell: ${{ matrix.shell }}
+      - name: Build wget [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          . ./versions.env
+          OS_NAME="${{ matrix.os_name }}"
+          prefix="$PWD/static-libs"
+          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          export CPPFLAGS="-I$prefix/include"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PKG_CONFIG="pkg-config --static"
+          export PATH="$prefix/bin:$PATH"
+          if [ "$OS_NAME" = windows ]; then
+            # 全静态：prefix 里只有 .a，-static 再静态链 libgcc/pthread
+            export LDFLAGS="-L$prefix/lib -static"
+          else
+            # glibc 动态、依赖全静态：prefix 里只有 .a，-lxxx 只能链到静态版
+            export LDFLAGS="-L$prefix/lib"
+          fi
+          cd wget-src
+          # 选项名已对照 wget 1.25.0 ./configure --help 核实
+          opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=$prefix \
+            --with-libpsl --with-cares --enable-nls --disable-rpath"
+          if [ "$OS_NAME" = windows ]; then
+            opts="$opts --with-libintl-prefix=$prefix"
+          fi
+          if [ "${LIBPROXY_OK:-0}" = 1 ]; then
+            opts="$opts --enable-libproxy"
+            echo "libproxy: enabled"
+          else
+            echo "::warning::libproxy 栈未编成，本次不启用 libproxy"
+          fi
+          ./configure $opts
+          make -j"$jobs"
+
+      - name: Verify and package [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          OS_NAME="${{ matrix.os_name }}"
+          if [ "$OS_NAME" = windows ]; then
+            out="wget-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
+            cp wget-src/src/wget.exe "$out"
+            # Windows 版 OpenSSL 不读系统证书库，随包附官方 CA bundle
+            curl -fsSL -o ca-bundle.crt https://curl.se/ca/cacert.pem
+          else
+            out="wget-${{ inputs.version }}-${{ matrix.arch }}-linux"
+            cp wget-src/src/wget "$out"
+          fi
+          strip "$out" || true
+          "./$out" --version | tee version.txt
+          grep -q '^GNU Wget ${{ inputs.version }}' version.txt
+          for feat in +https +iri +psl +ipv6; do
+            grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
+          done
+          if [ "$OS_NAME" = linux ]; then
+            ldd "$out"
+            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libz\.so'; then
+              echo '::error::仍有动态链接的自编依赖库'
+              exit 1
+            fi
+            "./$out" -qO- https://example.com/ | grep -qi 'example domain'
+          else
+            objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
+            if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI'; then
+              echo '::error::仍有非系统 DLL 依赖'
+              exit 1
+            fi
+            "./$out" --ca-certificate=ca-bundle.crt -qO- https://example.com/ | grep -qi 'example domain'
+          fi
+          echo "https 实测下载 OK"
+          cp lib-versions.txt "lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt"
+          sha256sum "$out" > "$out.sha256"
+          ls -la "$out"
+
+      - name: Verify and package [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
         run: |
           set -eu
           OS_NAME="${{ matrix.os_name }}"
