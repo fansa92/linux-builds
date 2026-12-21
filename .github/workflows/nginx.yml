@@ -2,9 +2,9 @@ name: nginx Release Build (latest libs)
 
 # 简单版：直接用 GitHub 默认 runner 原生编译，不用 Alpine/QEMU 交叉。
 # Linux: ubuntu-latest (x86_64) + ubuntu-24.04-arm (aarch64)
-# macOS: macos-latest (arm64) + macos-26-intel (x86_64)
-# 所有库构建时动态取 latest，OpenSSL 源码静态编入 nginx（Ubuntu 默认 3.0 无后量子 MLKEM；
-# macOS 用 Homebrew openssl@3 静态库），默认协商 X25519MLKEM768。
+# macOS: macos-latest (arm64)
+# 所有库两平台都构建时动态取 latest、源码静态编入 nginx（系统 OpenSSL 无后量子
+# MLKEM），默认协商 X25519MLKEM768。
 
 on:
   workflow_dispatch:
@@ -52,9 +52,7 @@ jobs:
         include:
           - { runner: ubuntu-latest,    arch: x86_64,  os_name: linux }
           - { runner: ubuntu-24.04-arm, arch: aarch64, os_name: linux }
-          # macOS 暂注释：configure 参数传法待按官方说明修
-          # - { runner: macos-latest,     arch: arm64,   os_name: macos }
-          # - { runner: macos-26-intel,   arch: x86_64,  os_name: macos }
+          - { runner: macos-latest,     arch: arm64,   os_name: macos }
     steps:
       - name: Install build deps (Linux)
         if: matrix.os_name == 'linux'
@@ -62,13 +60,17 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential perl liblzma-dev pkg-config xz-utils libclang-dev
 
-      - name: Install Rust toolchain (Linux, for nginx-acme)
-        if: matrix.os_name == 'linux'
+      - name: Install Rust toolchain (for nginx-acme)
         uses: dtolnay/rust-toolchain@stable
 
       - name: Install build deps (macOS)
         if: matrix.os_name == 'macos'
-        run: brew install pcre2 openssl@3 libxml2 libxslt jansson
+        run: |
+          # llvm 提供 nginx-acme (rust-bindgen) 要的 libclang；其余库全源码静态编
+          brew install pkg-config llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+          # arm64 最低系统版本钉 11.0，产物不绑 runner 的新系统
+          echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
       - name: Fetch nginx, OpenSSL and modules
         env:
@@ -77,55 +79,49 @@ jobs:
           set -eu
           curl -fsSL "https://nginx.org/download/nginx-${{ inputs.version }}.tar.gz" | tar xz
           mv "nginx-${{ inputs.version }}" nginx-src
-          if [ "${{ matrix.os_name }}" = linux ]; then
-            # 全部库动态取 latest：GitHub releases/latest 去 tag 前缀，
-            # GNOME 两库解析官方 cache.json 取最高版本 tar.xz
-            latest() { gh api "repos/$1/releases/latest" --jq .tag_name | sed -E 's/^(openssl-|pcre2-|v)//'; }
-            gnome_latest() {
-              curl -fsSL "https://download.gnome.org/sources/$1/cache.json" | python3 -c "
-          import json,sys
-          d=json.load(sys.stdin)[1]['$1']
-          vers=[v for v,x in d.items() if 'tar.xz' in x]
-          print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])"
-            }
-            OPENSSL_VERSION=$(latest openssl/openssl)
-            PCRE2_VERSION=$(latest PCRE2Project/pcre2)
-            ZLIB_VERSION=$(latest madler/zlib)
-            JANSSON_VERSION=$(latest akheron/jansson)
-            ZSTD_VERSION=$(latest facebook/zstd)
-            LIBXML2_VERSION=$(gnome_latest libxml2)
-            LIBXSLT_VERSION=$(gnome_latest libxslt)
-            {
-              echo "- OpenSSL $OPENSSL_VERSION"
-              echo "- PCRE2 $PCRE2_VERSION"
-              echo "- zlib $ZLIB_VERSION"
-              echo "- libxml2 $LIBXML2_VERSION"
-              echo "- libxslt $LIBXSLT_VERSION"
-              echo "- jansson $JANSSON_VERSION"
-              echo "- zstd $ZSTD_VERSION"
-            } > lib-versions.txt
-            cat lib-versions.txt
-            # 实际版本传给后续 step
-            {
-              echo "OPENSSL_VERSION=$OPENSSL_VERSION"
-              echo "LIBXML2_VERSION=$LIBXML2_VERSION"
-              echo "LIBXSLT_VERSION=$LIBXSLT_VERSION"
-              echo "JANSSON_VERSION=$JANSSON_VERSION"
-            } >> "$GITHUB_ENV"
-            curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" | tar xz
-            mv "openssl-${OPENSSL_VERSION}" openssl-src
-            # pcre2/zlib 按 nginx 官方方式 --with-pcre/--with-zlib 源码静态编入
-            curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz" | tar xz
-            mv "pcre2-${PCRE2_VERSION}" pcre2-src
-            curl -fsSL "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" | tar xz
-            mv "zlib-${ZLIB_VERSION}" zlib-src
-            # libxml2/libxslt/jansson：Ubuntu 的 -dev 包不带 .a，源码静态编
-            curl -fsSL "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz" | tar xJ
-            curl -fsSL "https://download.gnome.org/sources/libxslt/${LIBXSLT_VERSION%.*}/libxslt-${LIBXSLT_VERSION}.tar.xz" | tar xJ
-            curl -fsSL "https://github.com/akheron/jansson/releases/download/v${JANSSON_VERSION}/jansson-${JANSSON_VERSION}.tar.gz" | tar xz
-            curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz" | tar xz
-            mv "zstd-${ZSTD_VERSION}" zstd-src
-          fi
+          # 全部库动态取 latest：GitHub releases/latest 去 tag 前缀，
+          # GNOME 两库解析官方 cache.json 取最高版本 tar.xz
+          latest() { gh api "repos/$1/releases/latest" --jq .tag_name | sed -E 's/^(openssl-|pcre2-|v)//'; }
+          gnome_latest() {
+            curl -fsSL "https://download.gnome.org/sources/$1/cache.json" | python3 -c "import json,sys; d=json.load(sys.stdin)[1]['$1']; vers=[v for v,x in d.items() if 'tar.xz' in x]; print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])"
+          }
+          OPENSSL_VERSION=$(latest openssl/openssl)
+          PCRE2_VERSION=$(latest PCRE2Project/pcre2)
+          ZLIB_VERSION=$(latest madler/zlib)
+          JANSSON_VERSION=$(latest akheron/jansson)
+          ZSTD_VERSION=$(latest facebook/zstd)
+          LIBXML2_VERSION=$(gnome_latest libxml2)
+          LIBXSLT_VERSION=$(gnome_latest libxslt)
+          {
+            echo "- OpenSSL $OPENSSL_VERSION"
+            echo "- PCRE2 $PCRE2_VERSION"
+            echo "- zlib $ZLIB_VERSION"
+            echo "- libxml2 $LIBXML2_VERSION"
+            echo "- libxslt $LIBXSLT_VERSION"
+            echo "- jansson $JANSSON_VERSION"
+            echo "- zstd $ZSTD_VERSION"
+          } > lib-versions.txt
+          cat lib-versions.txt
+          # 实际版本传给后续 step
+          {
+            echo "OPENSSL_VERSION=$OPENSSL_VERSION"
+            echo "LIBXML2_VERSION=$LIBXML2_VERSION"
+            echo "LIBXSLT_VERSION=$LIBXSLT_VERSION"
+            echo "JANSSON_VERSION=$JANSSON_VERSION"
+          } >> "$GITHUB_ENV"
+          curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" | tar xz
+          mv "openssl-${OPENSSL_VERSION}" openssl-src
+          # pcre2/zlib 按 nginx 官方方式 --with-pcre/--with-zlib 源码静态编入
+          curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz" | tar xz
+          mv "pcre2-${PCRE2_VERSION}" pcre2-src
+          curl -fsSL "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" | tar xz
+          mv "zlib-${ZLIB_VERSION}" zlib-src
+          # libxml2/libxslt/jansson：两平台都源码静态编（系统/Homebrew 版动态链入换机跑不了）
+          curl -fsSL "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz" | tar xJ
+          curl -fsSL "https://download.gnome.org/sources/libxslt/${LIBXSLT_VERSION%.*}/libxslt-${LIBXSLT_VERSION}.tar.xz" | tar xJ
+          curl -fsSL "https://github.com/akheron/jansson/releases/download/v${JANSSON_VERSION}/jansson-${JANSSON_VERSION}.tar.gz" | tar xz
+          curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz" | tar xz
+          mv "zstd-${ZSTD_VERSION}" zstd-src
           mkdir modules
           for repo in $NGINX_MODULES; do
             name=$(basename "$repo")
@@ -136,8 +132,7 @@ jobs:
               "https://github.com/$repo.git" "modules/$name"
           done
 
-      - name: Build static libs (Linux)
-        if: matrix.os_name == 'linux'
+      - name: Build static libs
         run: |
           set -eu
           prefix="$GITHUB_WORKSPACE/static-libs"
@@ -146,7 +141,11 @@ jobs:
           # no-shared 会被第三方模块靠后的 -lssl/-lcrypto + ld-opt 的 -Bdynamic
           # 抢成系统共享库，故改预编 .a 再在 ld-opt 的 -Bstatic 段显式链入
           cd "$GITHUB_WORKSPACE/openssl-src"
-          ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+          if [ "${{ matrix.os_name }}" = macos ]; then
+            ./Configure darwin64-arm64-cc --prefix="$prefix" --libdir=lib no-shared no-threads
+          else
+            ./config --prefix="$prefix" --libdir=lib no-shared no-threads
+          fi
           make -j"$jobs"
           make install_sw
           cd "$GITHUB_WORKSPACE/libxml2-${LIBXML2_VERSION}"
@@ -172,28 +171,26 @@ jobs:
           cd nginx-src
           export NJS_QUICKJS=NO
           extra=()
-          linux_modules=()
+          # nginx-acme (Rust/openssl-sys) 与 nginx 用同一份静态 OpenSSL
+          export OPENSSL_DIR="$GITHUB_WORKSPACE/static-libs"
+          export OPENSSL_INCLUDE_DIR="$GITHUB_WORKSPACE/static-libs/include"
+          export OPENSSL_LIB_DIR="$GITHUB_WORKSPACE/static-libs/lib"
+          export OPENSSL_STATIC=1
+          export ZSTD_INC="$GITHUB_WORKSPACE/static-libs/include"
+          export ZSTD_LIB="$GITHUB_WORKSPACE/static-libs/lib"
+          slib="$GITHUB_WORKSPACE/static-libs/lib"
           if [ "${{ matrix.os_name }}" = linux ]; then
-            # nginx-acme (Rust/openssl-sys) 与 nginx 用同一份静态 OpenSSL
-            export OPENSSL_DIR="$GITHUB_WORKSPACE/static-libs"
-            export OPENSSL_INCLUDE_DIR="$GITHUB_WORKSPACE/static-libs/include"
-            export OPENSSL_LIB_DIR="$GITHUB_WORKSPACE/static-libs/lib"
-            export OPENSSL_STATIC=1
-            export ZSTD_INC="$GITHUB_WORKSPACE/static-libs/include"
-            export ZSTD_LIB="$GITHUB_WORKSPACE/static-libs/lib"
-            linux_modules=(--add-module=$GITHUB_WORKSPACE/modules/nginx-acme
-                           --add-module=$GITHUB_WORKSPACE/modules/ngx_brotli
-                           --add-module=$GITHUB_WORKSPACE/modules/zstd-nginx-module)
-            extra=(--with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
-                   --with-file-aio
-                   "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2 -Wno-error"
-                   "--with-ld-opt=-L$GITHUB_WORKSPACE/static-libs/lib -Wl,-Bstatic -lssl -lcrypto -lexslt -lxslt -lxml2 -ljansson -Wl,-Bdynamic -llzma -lm -ldl -lpthread")
+            # -Wl,-Bstatic 段显式静态链入，之后恢复动态链系统库
+            ld_opt="-L$slib -Wl,-Bstatic -lssl -lcrypto -lexslt -lxslt -lxml2 -ljansson -Wl,-Bdynamic -llzma -lm -ldl -lpthread"
+            extra=(--with-file-aio)
           else
-            # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
-            ssl=$(brew --prefix openssl@3); pcre=$(brew --prefix pcre2)
-            rm -f "$ssl"/lib/*.dylib "$pcre"/lib/*.dylib
-            extra=("--with-cc-opt=-I$ssl/include -I$pcre/include" "--with-ld-opt=-L$ssl/lib -L$pcre/lib")
+            # macOS ld 不支持 -Bstatic：直接传 .a 路径保证静态（static-libs 里
+            # 也只有 .a，模块自己的 -lssl 等同样只会链到静态版）
+            ld_opt="-L$slib $slib/libssl.a $slib/libcrypto.a $slib/libexslt.a $slib/libxslt.a $slib/libxml2.a $slib/libjansson.a -liconv -lm -ldl -lpthread"
           fi
+          extra+=(--with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
+                  "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2 -Wno-error"
+                  "--with-ld-opt=$ld_opt")
           ./configure \
             --prefix=/usr/local/nginx \
             --with-http_ssl_module \
@@ -233,7 +230,9 @@ jobs:
             --add-module=$GITHUB_WORKSPACE/modules/echo-nginx-module \
             --add-module=$GITHUB_WORKSPACE/modules/headers-more-nginx-module \
             --add-module=$GITHUB_WORKSPACE/modules/set-misc-nginx-module \
-            "${linux_modules[@]}"
+            --add-module=$GITHUB_WORKSPACE/modules/nginx-acme \
+            --add-module=$GITHUB_WORKSPACE/modules/ngx_brotli \
+            --add-module=$GITHUB_WORKSPACE/modules/zstd-nginx-module
           make -j"$(getconf _NPROCESSORS_ONLN)"
 
       - name: Verify OpenSSL version and package
@@ -245,6 +244,12 @@ jobs:
             ldd nginx-src/objs/nginx
             if ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2|libbrotli|libzstd'; then
               echo '::error::仍有动态链接的 ssl/crypto/xml2/jansson/pcre2/brotli/zstd'
+              exit 1
+            fi
+          else
+            otool -L nginx-src/objs/nginx
+            if otool -L nginx-src/objs/nginx | grep -iE 'homebrew|/opt/|libssl|libcrypto|libxml2|libxslt|libjansson|libpcre2|libbrotli|libzstd'; then
+              echo '::error::仍有动态链接的 ssl/crypto/xml2/xslt/jansson/pcre2/brotli/zstd'
               exit 1
             fi
           fi
@@ -285,6 +290,7 @@ jobs:
             echo "## 架构"
             echo "- Linux x86_64"
             echo "- Linux aarch64"
+            echo "- macOS arm64"
             echo
             echo "## 库版本（构建时 latest）"
             cat lib-versions-x86_64-linux.txt
