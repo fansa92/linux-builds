@@ -1,13 +1,14 @@
 name: wget Release Build (static, latest libs)
 
-# GNU Wget 静态版：Linux x86_64/aarch64 原生编译（glibc 动态、依赖库全静态，
-# 与 nginx 现行口径一致），Windows x86_64 用 MSYS2 ucrt64 原生编译（只剩系统 DLL）。
-# 所有依赖库构建时动态取 latest、源码静态编入；实际版本写入 lib-versions.txt
-# 供 Release 说明列出（写实际版本号）。
-# 库清单：OpenSSL、zlib、libunistring、libidn2、libpsl、pcre2、c-ares、
-# gettext(libintl, NLS 开)、libuuid(仅 Linux)、libproxy、libiconv(仅 Windows)。
-# libproxy 依赖 glib 栈，单独一步容错：编成才启用 --enable-libproxy，
-# 编不成不挡其余库出包，Release 说明以实际清单为准。
+# GNU Wget 静态版：
+# - Linux x86_64/aarch64：全部依赖库构建时取 latest、源码静态编入
+#   （glibc 动态、依赖全静态，与 nginx 现行口径一致）。
+# - Windows x86_64：混合路线。多数库用 MSYS2 ucrt64 预编译静态 .a
+#   （版本与上游 latest 齐平），gpgme（包无静态 .a）与 libmetalink
+#   （无包）源码静态编；libuuid Windows 跳过。产物只剩系统 DLL。
+# wget 1.25.0 与 OpenSSL 4 只有一个不兼容点（SSLv3_client_method 被删），
+# 打 Gentoo/Debian 的一行补丁后三端统一用 OpenSSL latest。
+# 实际库版本写入 lib-rows-*.md，Release 说明以 Markdown 表格列出。
 
 on:
   workflow_dispatch:
@@ -54,7 +55,7 @@ jobs:
           pip install --break-system-packages -q meson
           meson --version
 
-      - name: Setup MSYS2 (Windows)
+      - name: Setup MSYS2 (Windows, prebuilt static libs)
         if: matrix.os_name == 'windows'
         uses: msys2/setup-msys2@v2
         with:
@@ -63,93 +64,91 @@ jobs:
           install: >-
             base-devel
             curl
-            perl
             xz
             mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-meson
             mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-gettext-tools
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-libunistring
+            mingw-w64-ucrt-x86_64-libidn2
+            mingw-w64-ucrt-x86_64-libpsl
+            mingw-w64-ucrt-x86_64-pcre2
+            mingw-w64-ucrt-x86_64-c-ares
+            mingw-w64-ucrt-x86_64-gettext-runtime
+            mingw-w64-ucrt-x86_64-libiconv
+            mingw-w64-ucrt-x86_64-libproxy
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-libffi
+            mingw-w64-ucrt-x86_64-libgpg-error
+            mingw-w64-ucrt-x86_64-libassuan
+            mingw-w64-ucrt-x86_64-expat
 
-      - name: Fetch wget and library sources (latest) [linux]
+      # ---------- Linux：全源码 ----------
+      - name: Fetch sources (latest) [linux]
         if: matrix.os_name == 'linux'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          PY=$(command -v python3 || command -v python)
-          OS_NAME="${{ matrix.os_name }}"
           gh_latest() {
             curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
               "https://api.github.com/repos/$1/releases/latest" \
-              | $PY -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
           }
-          gnu_latest() {  # $1=ftp目录 $2=包名
+          gnu_latest() {
             curl -fsSL "https://ftp.gnu.org/gnu/$1/" \
               | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
-              | sed -E "s/^$2-(.*)\.tar\.gz\$/\1/"
+              | sed -E "s/^$2-(.*)\.tar\.gz$/\1/"
           }
-          # wget 1.25.0 与 OpenSSL 4 不兼容（SSLv3_client_method 已移除），取 3.5 系 latest
-          OPENSSL_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/openssl/openssl/tags?per_page=100" \
-            | $PY -c 'import json,sys,re; vs=[t["name"][8:] for t in json.load(sys.stdin) if re.fullmatch(r"openssl-3\.5\.\d+",t["name"])]; print(sorted(vs,key=lambda s:[int(x) for x in s.split(".")])[-1])')
-          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
-          PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
-          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
-          LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
-          LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
           gnupg_latest() {
             curl -fsSL "https://gnupg.org/ftp/gcrypt/$1/" \
               | grep -oE "$1-[0-9]+(\.[0-9]+)+\.tar\.(gz|bz2)" \
               | sed -E 's/\.tar\.(gz|bz2)$//' | sort -V | tail -1 | sed "s/^$1-//"
           }
+          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
+          PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
+          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
+          LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
+          LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
+          LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
+          LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
+          LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
+          GETTEXT_VERSION=$(gnu_latest gettext gettext)
           LIBGPG_ERROR_VERSION=$(gnupg_latest libgpg-error)
           LIBASSUAN_VERSION=$(gnupg_latest libassuan)
           GPGME_VERSION=$(gnupg_latest gpgme)
           EXPAT_VERSION=$(gh_latest libexpat/libexpat | sed 's/^R_//; s/_/./g')
           LIBMETALINK_VERSION=$(gh_latest metalink-dev/libmetalink | sed 's/^release-//')
-          LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
-          LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
-          LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
-          GETTEXT_VERSION=$(gnu_latest gettext gettext)
-          # glib 取最高稳定版（次版本号为偶数），解析 GNOME 官方 cache.json
-          GLIB_VERSION=$(curl -fsSL "https://download.gnome.org/sources/glib/cache.json" | $PY -c "
+          GLIB_VERSION=$(curl -fsSL "https://download.gnome.org/sources/glib/cache.json" | python3 -c "
           import json,sys
           d=json.load(sys.stdin)[1]['glib']
           vers=[v for v,x in d.items() if 'tar.xz' in x and int(v.split('.')[1])%2==0]
           print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])")
-          {
-            echo "OPENSSL_VERSION=$OPENSSL_VERSION"
-            echo "ZLIB_VERSION=$ZLIB_VERSION"
-            echo "PCRE2_VERSION=$PCRE2_VERSION"
-            echo "CARES_VERSION=$CARES_VERSION"
-            echo "LIBPSL_VERSION=$LIBPSL_VERSION"
-            echo "LIBPROXY_VERSION=$LIBPROXY_VERSION"
-            echo "LIBFFI_VERSION=$LIBFFI_VERSION"
-            echo "LIBUNISTRING_VERSION=$LIBUNISTRING_VERSION"
-            echo "LIBIDN2_VERSION=$LIBIDN2_VERSION"
-            echo "GETTEXT_VERSION=$GETTEXT_VERSION"
-            echo "GLIB_VERSION=$GLIB_VERSION"
-            echo "LIBGPG_ERROR_VERSION=$LIBGPG_ERROR_VERSION"
-            echo "LIBASSUAN_VERSION=$LIBASSUAN_VERSION"
-            echo "GPGME_VERSION=$GPGME_VERSION"
-            echo "EXPAT_VERSION=$EXPAT_VERSION"
-            echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION"
-          } > versions.env
-          {
-            echo "- OpenSSL $OPENSSL_VERSION"
-            echo "- zlib $ZLIB_VERSION"
-            echo "- libunistring $LIBUNISTRING_VERSION"
-            echo "- libidn2 $LIBIDN2_VERSION"
-            echo "- libpsl $LIBPSL_VERSION"
-            echo "- PCRE2 $PCRE2_VERSION"
-            echo "- c-ares $CARES_VERSION"
-            echo "- gettext $GETTEXT_VERSION"
-          } > lib-versions.txt
-          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（多为 Windows 符号链接），继续"; }
+          UL_DIR=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/" \
+            | grep -oE 'v2\.[0-9]+' | sort -V | tail -1)
+          UTIL_LINUX_VERSION=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/" \
+            | grep -oE 'util-linux-2\.[0-9]+\.[0-9]+\.tar\.xz' | sort -V | tail -1 \
+            | sed -E 's/^util-linux-(.*)\.tar\.xz$/\1/')
+          for v in OPENSSL ZLIB PCRE2 CARES LIBPSL LIBPROXY LIBFFI LIBUNISTRING \
+                   LIBIDN2 GETTEXT LIBGPG_ERROR LIBASSUAN GPGME EXPAT LIBMETALINK \
+                   GLIB UTIL_LINUX; do
+            eval "echo ${v}_VERSION=\$${v}_VERSION" >> versions.env
+          done
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          : > lib-rows.txt
+          row OpenSSL "$OPENSSL_VERSION"
+          row zlib "$ZLIB_VERSION"
+          row libunistring "$LIBUNISTRING_VERSION"
+          row libidn2 "$LIBIDN2_VERSION"
+          row libpsl "$LIBPSL_VERSION"
+          row PCRE2 "$PCRE2_VERSION"
+          row c-ares "$CARES_VERSION"
+          row gettext "$GETTEXT_VERSION"
+          row "libuuid (util-linux)" "$UTIL_LINUX_VERSION"
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
           dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
           mv "wget-${{ inputs.version }}" wget-src
           dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
@@ -168,13 +167,8 @@ jobs:
           mv "c-ares-${CARES_VERSION}" c-ares-src
           dl gettext.tar.gz "https://ftp.gnu.org/gnu/gettext/gettext-${GETTEXT_VERSION}.tar.gz"
           mv "gettext-${GETTEXT_VERSION}" gettext-src
-          dl libffi.tar.gz "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz"
-          mv "libffi-${LIBFFI_VERSION}" libffi-src
-          dl glib.tar.xz "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz"
-          mv "glib-${GLIB_VERSION}" glib-src
-          # libproxy release 无资产，用 tag 源码包（meson 工程）
-          dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
-          mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
+          dl util-linux.tar.xz "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/util-linux-${UTIL_LINUX_VERSION}.tar.xz"
+          mv "util-linux-${UTIL_LINUX_VERSION}" util-linux-src
           dl libgpg-error.tar.gz "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${LIBGPG_ERROR_VERSION}.tar.gz"
           mv "libgpg-error-${LIBGPG_ERROR_VERSION}" libgpg-error-src
           dl libassuan.tar.bz2 "https://gnupg.org/ftp/gcrypt/libassuan/libassuan-${LIBASSUAN_VERSION}.tar.bz2"
@@ -185,157 +179,13 @@ jobs:
           mv "expat-${EXPAT_VERSION}" expat-src
           dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
           mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
-          if [ "$OS_NAME" = windows ]; then
-            LIBICONV_VERSION=$(gnu_latest libiconv libiconv)
-            echo "LIBICONV_VERSION=$LIBICONV_VERSION" >> versions.env
-            echo "- libiconv $LIBICONV_VERSION" >> lib-versions.txt
-            dl libiconv.tar.gz "https://ftp.gnu.org/gnu/libiconv/libiconv-${LIBICONV_VERSION}.tar.gz"
-            mv "libiconv-${LIBICONV_VERSION}" libiconv-src
-          else
-            # libuuid 来自 util-linux，解析 kernel.org 目录取最新
-            UL_DIR=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/" \
-              | grep -oE 'v2\.[0-9]+' | sort -V | tail -1)
-            UTIL_LINUX_VERSION=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/" \
-              | grep -oE 'util-linux-2\.[0-9]+\.[0-9]+\.tar\.xz' | sort -V | tail -1 \
-              | sed -E 's/^util-linux-(.*)\.tar\.xz$/\1/')
-            echo "UTIL_LINUX_VERSION=$UTIL_LINUX_VERSION" >> versions.env
-            echo "- libuuid $UTIL_LINUX_VERSION (util-linux)" >> lib-versions.txt
-            dl util-linux.tar.xz "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/util-linux-${UTIL_LINUX_VERSION}.tar.xz"
-            mv "util-linux-${UTIL_LINUX_VERSION}" util-linux-src
-          fi
-          cat lib-versions.txt
-
-      - name: Fetch wget and library sources (latest) [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          PY=$(command -v python3 || command -v python)
-          OS_NAME="${{ matrix.os_name }}"
-          gh_latest() {
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/$1/releases/latest" \
-              | $PY -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
-          }
-          gnu_latest() {  # $1=ftp目录 $2=包名
-            curl -fsSL "https://ftp.gnu.org/gnu/$1/" \
-              | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
-              | sed -E "s/^$2-(.*)\.tar\.gz\$/\1/"
-          }
-          # wget 1.25.0 与 OpenSSL 4 不兼容（SSLv3_client_method 已移除），取 3.5 系 latest
-          OPENSSL_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            "https://api.github.com/repos/openssl/openssl/tags?per_page=100" \
-            | $PY -c 'import json,sys,re; vs=[t["name"][8:] for t in json.load(sys.stdin) if re.fullmatch(r"openssl-3\.5\.\d+",t["name"])]; print(sorted(vs,key=lambda s:[int(x) for x in s.split(".")])[-1])')
-          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
-          PCRE2_VERSION=$(gh_latest PCRE2Project/pcre2 | sed 's/^pcre2-//')
-          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
-          LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
-          LIBPROXY_VERSION=$(gh_latest libproxy/libproxy)
-          gnupg_latest() {
-            curl -fsSL "https://gnupg.org/ftp/gcrypt/$1/" \
-              | grep -oE "$1-[0-9]+(\.[0-9]+)+\.tar\.(gz|bz2)" \
-              | sed -E 's/\.tar\.(gz|bz2)$//' | sort -V | tail -1 | sed "s/^$1-//"
-          }
-          LIBGPG_ERROR_VERSION=$(gnupg_latest libgpg-error)
-          LIBASSUAN_VERSION=$(gnupg_latest libassuan)
-          GPGME_VERSION=$(gnupg_latest gpgme)
-          EXPAT_VERSION=$(gh_latest libexpat/libexpat | sed 's/^R_//; s/_/./g')
-          LIBMETALINK_VERSION=$(gh_latest metalink-dev/libmetalink | sed 's/^release-//')
-          LIBFFI_VERSION=$(gh_latest libffi/libffi | sed 's/^v//')
-          LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
-          LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
-          GETTEXT_VERSION=$(gnu_latest gettext gettext)
-          # glib 取最高稳定版（次版本号为偶数），解析 GNOME 官方 cache.json
-          GLIB_VERSION=$(curl -fsSL "https://download.gnome.org/sources/glib/cache.json" | $PY -c "
-          import json,sys
-          d=json.load(sys.stdin)[1]['glib']
-          vers=[v for v,x in d.items() if 'tar.xz' in x and int(v.split('.')[1])%2==0]
-          print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])")
-          {
-            echo "OPENSSL_VERSION=$OPENSSL_VERSION"
-            echo "ZLIB_VERSION=$ZLIB_VERSION"
-            echo "PCRE2_VERSION=$PCRE2_VERSION"
-            echo "CARES_VERSION=$CARES_VERSION"
-            echo "LIBPSL_VERSION=$LIBPSL_VERSION"
-            echo "LIBPROXY_VERSION=$LIBPROXY_VERSION"
-            echo "LIBFFI_VERSION=$LIBFFI_VERSION"
-            echo "LIBUNISTRING_VERSION=$LIBUNISTRING_VERSION"
-            echo "LIBIDN2_VERSION=$LIBIDN2_VERSION"
-            echo "GETTEXT_VERSION=$GETTEXT_VERSION"
-            echo "GLIB_VERSION=$GLIB_VERSION"
-            echo "LIBGPG_ERROR_VERSION=$LIBGPG_ERROR_VERSION"
-            echo "LIBASSUAN_VERSION=$LIBASSUAN_VERSION"
-            echo "GPGME_VERSION=$GPGME_VERSION"
-            echo "EXPAT_VERSION=$EXPAT_VERSION"
-            echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION"
-          } > versions.env
-          {
-            echo "- OpenSSL $OPENSSL_VERSION"
-            echo "- zlib $ZLIB_VERSION"
-            echo "- libunistring $LIBUNISTRING_VERSION"
-            echo "- libidn2 $LIBIDN2_VERSION"
-            echo "- libpsl $LIBPSL_VERSION"
-            echo "- PCRE2 $PCRE2_VERSION"
-            echo "- c-ares $CARES_VERSION"
-            echo "- gettext $GETTEXT_VERSION"
-          } > lib-versions.txt
-          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（多为 Windows 符号链接），继续"; }
-          dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
-          mv "wget-${{ inputs.version }}" wget-src
-          dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
-          mv "openssl-${OPENSSL_VERSION}" openssl-src
-          dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz"
-          mv "zlib-${ZLIB_VERSION}" zlib-src
-          dl libunistring.tar.gz "https://ftp.gnu.org/gnu/libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.gz"
-          mv "libunistring-${LIBUNISTRING_VERSION}" libunistring-src
-          dl libidn2.tar.gz "https://ftp.gnu.org/gnu/libidn/libidn2-${LIBIDN2_VERSION}.tar.gz"
-          mv "libidn2-${LIBIDN2_VERSION}" libidn2-src
-          dl libpsl.tar.gz "https://github.com/rockdaboot/libpsl/releases/download/${LIBPSL_VERSION}/libpsl-${LIBPSL_VERSION}.tar.gz"
-          mv "libpsl-${LIBPSL_VERSION}" libpsl-src
-          dl pcre2.tar.gz "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz"
-          mv "pcre2-${PCRE2_VERSION}" pcre2-src
-          dl c-ares.tar.gz "https://github.com/c-ares/c-ares/releases/download/v${CARES_VERSION}/c-ares-${CARES_VERSION}.tar.gz"
-          mv "c-ares-${CARES_VERSION}" c-ares-src
-          dl gettext.tar.gz "https://ftp.gnu.org/gnu/gettext/gettext-${GETTEXT_VERSION}.tar.gz"
-          mv "gettext-${GETTEXT_VERSION}" gettext-src
           dl libffi.tar.gz "https://github.com/libffi/libffi/releases/download/v${LIBFFI_VERSION}/libffi-${LIBFFI_VERSION}.tar.gz"
           mv "libffi-${LIBFFI_VERSION}" libffi-src
           dl glib.tar.xz "https://download.gnome.org/sources/glib/${GLIB_VERSION%.*}/glib-${GLIB_VERSION}.tar.xz"
           mv "glib-${GLIB_VERSION}" glib-src
-          # libproxy release 无资产，用 tag 源码包（meson 工程）
           dl libproxy.tar.gz "https://github.com/libproxy/libproxy/archive/refs/tags/${LIBPROXY_VERSION}.tar.gz"
           mv "libproxy-${LIBPROXY_VERSION}" libproxy-src
-          dl libgpg-error.tar.gz "https://gnupg.org/ftp/gcrypt/libgpg-error/libgpg-error-${LIBGPG_ERROR_VERSION}.tar.gz"
-          mv "libgpg-error-${LIBGPG_ERROR_VERSION}" libgpg-error-src
-          dl libassuan.tar.bz2 "https://gnupg.org/ftp/gcrypt/libassuan/libassuan-${LIBASSUAN_VERSION}.tar.bz2"
-          mv "libassuan-${LIBASSUAN_VERSION}" libassuan-src
-          dl gpgme.tar.bz2 "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-${GPGME_VERSION}.tar.bz2"
-          mv "gpgme-${GPGME_VERSION}" gpgme-src
-          dl expat.tar.gz "https://github.com/libexpat/libexpat/releases/download/R_${EXPAT_VERSION//./_}/expat-${EXPAT_VERSION}.tar.gz"
-          mv "expat-${EXPAT_VERSION}" expat-src
-          dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
-          mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
-          if [ "$OS_NAME" = windows ]; then
-            LIBICONV_VERSION=$(gnu_latest libiconv libiconv)
-            echo "LIBICONV_VERSION=$LIBICONV_VERSION" >> versions.env
-            echo "- libiconv $LIBICONV_VERSION" >> lib-versions.txt
-            dl libiconv.tar.gz "https://ftp.gnu.org/gnu/libiconv/libiconv-${LIBICONV_VERSION}.tar.gz"
-            mv "libiconv-${LIBICONV_VERSION}" libiconv-src
-          else
-            # libuuid 来自 util-linux，解析 kernel.org 目录取最新
-            UL_DIR=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/" \
-              | grep -oE 'v2\.[0-9]+' | sort -V | tail -1)
-            UTIL_LINUX_VERSION=$(curl -fsSL "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/" \
-              | grep -oE 'util-linux-2\.[0-9]+\.[0-9]+\.tar\.xz' | sort -V | tail -1 \
-              | sed -E 's/^util-linux-(.*)\.tar\.xz$/\1/')
-            echo "UTIL_LINUX_VERSION=$UTIL_LINUX_VERSION" >> versions.env
-            echo "- libuuid $UTIL_LINUX_VERSION (util-linux)" >> lib-versions.txt
-            dl util-linux.tar.xz "https://www.kernel.org/pub/linux/utils/util-linux/$UL_DIR/util-linux-${UTIL_LINUX_VERSION}.tar.xz"
-            mv "util-linux-${UTIL_LINUX_VERSION}" util-linux-src
-          fi
-          cat lib-versions.txt
+          cat lib-rows.txt
 
       - name: Build static libraries [linux]
         if: matrix.os_name == 'linux'
@@ -343,65 +193,40 @@ jobs:
         run: |
           set -eu
           . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
           prefix="$PWD/static-libs"
           mkdir -p "$prefix"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          jobs="$(nproc)"
           export CPPFLAGS="-I$prefix/include"
           export CFLAGS="-fPIC -O2"
           export CXXFLAGS="-fPIC -O2"
           export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PATH="$prefix/bin:$PATH"
-          if [ "$OS_NAME" = windows ]; then
-            echo "== libiconv $LIBICONV_VERSION"
-            cd libiconv-src
-            ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
+          build_autotools() {  # $1=目录 其余=configure 参数
+            dir=$1; shift
+            echo "== $dir"
+            cd "$dir"
+            ./configure --prefix="$prefix" --disable-shared --enable-static "$@"
             make -j"$jobs" && make install
             cd ..
-          fi
+          }
           echo "== zlib $ZLIB_VERSION"
-          cd zlib-src
-          ./configure --prefix="$prefix" --static
-          make -j"$jobs" && make install
-          cd ..
+          cd zlib-src && ./configure --prefix="$prefix" --static && make -j"$jobs" && make install && cd ..
           echo "== OpenSSL $OPENSSL_VERSION"
           cd openssl-src
-          if [ "$OS_NAME" = windows ]; then
-            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
-          else
-            ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared no-threads -fPIC
-          fi
-          make -j"$jobs"
-          make install_sw
+          ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared no-threads -fPIC
+          make -j"$jobs" && make install_sw
           cd ..
-          echo "== libunistring $LIBUNISTRING_VERSION"
-          cd libunistring-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libidn2 $LIBIDN2_VERSION"
-          cd libidn2-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --disable-doc --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libpsl $LIBPSL_VERSION"
-          cd libpsl-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --enable-runtime=libidn2 --disable-man --disable-gtk-doc-html --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== PCRE2 $PCRE2_VERSION"
-          cd pcre2-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --enable-jit
-          make -j"$jobs" && make install
-          cd ..
+          build_autotools libunistring-src --disable-rpath
+          build_autotools libidn2-src --disable-doc --disable-rpath
+          build_autotools libpsl-src --enable-runtime=libidn2 --disable-man --disable-gtk-doc-html --disable-rpath
+          build_autotools pcre2-src --enable-jit
           echo "== c-ares $CARES_VERSION"
           cmake -S c-ares-src -B c-ares-build \
             -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
             -DCARES_STATIC=ON -DCARES_SHARED=OFF \
-            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF \
+            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           cmake --build c-ares-build -j "$jobs"
           cmake --install c-ares-build
           echo "== gettext $GETTEXT_VERSION (libintl only)"
@@ -411,112 +236,24 @@ jobs:
           make -C gettext-runtime -j"$jobs"
           make -C gettext-runtime install
           cd ..
-          if [ "$OS_NAME" = linux ]; then
-            echo "== libuuid $UTIL_LINUX_VERSION (util-linux)"
-            cd util-linux-src
-            ./configure --prefix="$prefix" --disable-all-programs --enable-libuuid \
-              --disable-shared --enable-static --disable-nls --without-python \
-              --disable-libmount --disable-libblkid --disable-libsmartcols \
-              --disable-libfdisk --disable-liblastlog2 --disable-bash-completion
-            make -j"$jobs" && make install
-            cd ..
-          fi
-          ls -la "$prefix/lib"/*.a
+          echo "== libuuid $UTIL_LINUX_VERSION (util-linux)"
+          cd util-linux-src
+          ./configure --prefix="$prefix" --disable-all-programs --enable-libuuid \
+            --disable-shared --enable-static --disable-nls --without-python \
+            --disable-libmount --disable-libblkid --disable-libsmartcols \
+            --disable-libfdisk --disable-liblastlog2 --disable-bash-completion
+          make -j"$jobs" && make install
+          cd ..
+          ls "$prefix/lib"/*.a
 
-      - name: Build static libraries [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        run: |
-          set -eu
-          . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
-          prefix="$PWD/static-libs"
-          mkdir -p "$prefix"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-          export CPPFLAGS="-I$prefix/include"
-          export CFLAGS="-fPIC -O2"
-          export CXXFLAGS="-fPIC -O2"
-          export LDFLAGS="-L$prefix/lib"
-          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-          export PATH="$prefix/bin:$PATH"
-          if [ "$OS_NAME" = windows ]; then
-            echo "== libiconv $LIBICONV_VERSION"
-            cd libiconv-src
-            ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
-            make -j"$jobs" && make install
-            cd ..
-          fi
-          echo "== zlib $ZLIB_VERSION"
-          cd zlib-src
-          ./configure --prefix="$prefix" --static
-          make -j"$jobs" && make install
-          cd ..
-          echo "== OpenSSL $OPENSSL_VERSION"
-          cd openssl-src
-          if [ "$OS_NAME" = windows ]; then
-            perl Configure mingw64 --prefix="$prefix" --libdir=lib no-shared no-threads -fPIC
-          else
-            ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared no-threads -fPIC
-          fi
-          make -j"$jobs"
-          make install_sw
-          cd ..
-          echo "== libunistring $LIBUNISTRING_VERSION"
-          cd libunistring-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libidn2 $LIBIDN2_VERSION"
-          cd libidn2-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --disable-doc --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libpsl $LIBPSL_VERSION"
-          cd libpsl-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --enable-runtime=libidn2 --disable-man --disable-gtk-doc-html --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== PCRE2 $PCRE2_VERSION"
-          cd pcre2-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --enable-jit
-          make -j"$jobs" && make install
-          cd ..
-          echo "== c-ares $CARES_VERSION"
-          cmake -S c-ares-src -B c-ares-build \
-            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
-            -DCARES_STATIC=ON -DCARES_SHARED=OFF \
-            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-          cmake --build c-ares-build -j "$jobs"
-          cmake --install c-ares-build
-          echo "== gettext $GETTEXT_VERSION (libintl only)"
-          cd gettext-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --disable-java --disable-csharp --disable-openmp --without-emacs
-          make -C gettext-runtime -j"$jobs"
-          make -C gettext-runtime install
-          cd ..
-          if [ "$OS_NAME" = linux ]; then
-            echo "== libuuid $UTIL_LINUX_VERSION (util-linux)"
-            cd util-linux-src
-            ./configure --prefix="$prefix" --disable-all-programs --enable-libuuid \
-              --disable-shared --enable-static --disable-nls --without-python \
-              --disable-libmount --disable-libblkid --disable-libsmartcols \
-              --disable-libfdisk --disable-liblastlog2 --disable-bash-completion
-            make -j"$jobs" && make install
-            cd ..
-          fi
-          ls -la "$prefix/lib"/*.a
-
-      - name: Build metalink stack (expat + libgpg-error + libassuan + gpgme + libmetalink) [linux]
+      - name: Build metalink stack [linux]
         if: matrix.os_name == 'linux'
         shell: bash
         run: |
           set -eu
           . ./versions.env
           prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          jobs="$(nproc)"
           export CPPFLAGS="-I$prefix/include"
           export CFLAGS="-fPIC -O2"
           export CXXFLAGS="-fPIC -O2"
@@ -531,50 +268,36 @@ jobs:
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON
           cmake --build expat-build -j "$jobs"
           cmake --install expat-build
-          echo "== libgpg-error $LIBGPG_ERROR_VERSION"
-          cd libgpg-error-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libassuan $LIBASSUAN_VERSION"
-          cd libassuan-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath \
-            --with-libgpg-error-prefix="$prefix"
-          make -j"$jobs" && make install
-          cd ..
-          echo "== gpgme $GPGME_VERSION"
-          cd gpgme-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --with-libgpg-error-prefix="$prefix" --with-libassuan-prefix="$prefix" \
-            --enable-languages=cl --disable-gpg-test --disable-gpgsm-test \
-            --disable-g13-test --disable-gpgconf-test --disable-glibtest
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libmetalink $LIBMETALINK_VERSION"
-          cd libmetalink-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static
-          make -j"$jobs" && make install
-          cd ..
-          {
-            echo "- expat $EXPAT_VERSION"
-            echo "- libgpg-error $LIBGPG_ERROR_VERSION"
-            echo "- libassuan $LIBASSUAN_VERSION"
-            echo "- gpgme $GPGME_VERSION"
-            echo "- libmetalink $LIBMETALINK_VERSION"
-          } >> lib-versions.txt
+          for d in libgpg-error-src libassuan-src gpgme-src libmetalink-src; do
+            echo "== $d"
+            cd "$d"
+            case "$d" in
+              libassuan-src) extra="--with-libgpg-error-prefix=$prefix" ;;
+              gpgme-src) extra="--with-libgpg-error-prefix=$prefix --with-libassuan-prefix=$prefix --enable-languages=cl --disable-gpg-test --disable-gpgsm-test --disable-g13-test --disable-gpgconf-test --disable-glibtest" ;;
+              *) extra="" ;;
+            esac
+            ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath $extra
+            make -j"$jobs" && make install
+            cd ..
+          done
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          row expat "$EXPAT_VERSION"
+          row libgpg-error "$LIBGPG_ERROR_VERSION"
+          row libassuan "$LIBASSUAN_VERSION"
+          row gpgme "$GPGME_VERSION"
+          row libmetalink "$LIBMETALINK_VERSION"
           echo "METALINK_OK=1" >> versions.env
           echo "metalink stack OK"
 
-      - name: Build libproxy stack (libffi + glib + libproxy, optional) [linux]
+      - name: Build libproxy stack (optional) [linux]
         if: matrix.os_name == 'linux'
         shell: bash
         continue-on-error: true
         run: |
           set -eu
           . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
           prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
+          jobs="$(nproc)"
           export CPPFLAGS="-I$prefix/include"
           export CFLAGS="-fPIC -O2"
           export CXXFLAGS="-fPIC -O2"
@@ -596,71 +319,94 @@ jobs:
           meson compile -C glib-build -j "$jobs"
           meson install -C glib-build
           echo "== libproxy $LIBPROXY_VERSION"
-          # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
-          sed -i 's/shared_library(/both_libraries(/' \
-            libproxy-src/src/backend/meson.build
-          proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
-            -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
-            -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
-          if [ "$OS_NAME" = windows ]; then
-            proxy_opts="$proxy_opts -Dconfig-sysconfig=false"
-          else
-            proxy_opts="$proxy_opts -Dconfig-windows=false"
-          fi
+          # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入
+          sed -i 's/shared_library(/both_libraries(/' libproxy-src/src/backend/meson.build
           meson setup libproxy-build libproxy-src \
-            --prefix="$prefix" --libdir=lib --default-library=static $proxy_opts
+            --prefix="$prefix" --libdir=lib --default-library=static \
+            -Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
+            -Dconfig-osx=false -Dconfig-windows=false -Dpacrunner-duktape=false \
+            -Dvapi=false -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false
           meson compile -C libproxy-build -j "$jobs"
           meson install -C libproxy-build
-          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so* \
-                "$prefix"/lib/libproxy*.dll* "$prefix"/bin/libproxy*.dll* \
-                "$prefix"/bin/libpxbackend*.dll*
-          ls "$prefix"/lib/libproxy.a "$prefix"/lib/libpxbackend*.a
-          {
-            echo "- libffi $LIBFFI_VERSION"
-            echo "- glib $GLIB_VERSION"
-            echo "- libproxy $LIBPROXY_VERSION"
-          } >> lib-versions.txt
+          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so*
+          ls "$prefix/lib/libproxy.a" "$prefix"/lib/libpxbackend*.a
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          row libffi "$LIBFFI_VERSION"
+          row glib "$GLIB_VERSION"
+          row libproxy "$LIBPROXY_VERSION"
           echo "LIBPROXY_OK=1" >> versions.env
           echo "libproxy stack OK"
 
-      - name: Build metalink stack (expat + libgpg-error + libassuan + gpgme + libmetalink) [windows]
+      # ---------- Windows：MSYS2 预编译 + gpgme/libmetalink 源码 ----------
+      - name: Fetch wget/gpgme/libmetalink sources [windows]
         if: matrix.os_name == 'windows'
-        continue-on-error: true
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gnupg_latest() {
+            curl -fsSL "https://gnupg.org/ftp/gcrypt/$1/" \
+              | grep -oE "$1-[0-9]+(\.[0-9]+)+\.tar\.(gz|bz2)" \
+              | sed -E 's/\.tar\.(gz|bz2)$//' | sort -V | tail -1 | sed "s/^$1-//"
+          }
+          GPGME_VERSION=$(gnupg_latest gpgme)
+          LIBMETALINK_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/metalink-dev/libmetalink/releases/latest" \
+            | grep -oE '"tag_name": *"[^"]+"' | sed -E 's/.*release-//; s/"$//')
+          echo "GPGME_VERSION=$GPGME_VERSION" > versions.env
+          echo "LIBMETALINK_VERSION=$LIBMETALINK_VERSION" >> versions.env
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1" || echo "::warning::$1 解压有警告（符号链接），继续"; }
+          dl wget.tar.gz "https://ftp.gnu.org/gnu/wget/wget-${{ inputs.version }}.tar.gz"
+          mv "wget-${{ inputs.version }}" wget-src
+          dl gpgme.tar.bz2 "https://gnupg.org/ftp/gcrypt/gpgme/gpgme-${GPGME_VERSION}.tar.bz2"
+          mv "gpgme-${GPGME_VERSION}" gpgme-src
+          dl libmetalink.tar.gz "https://github.com/metalink-dev/libmetalink/releases/download/release-${LIBMETALINK_VERSION}/libmetalink-${LIBMETALINK_VERSION}.tar.gz"
+          mv "libmetalink-${LIBMETALINK_VERSION}" libmetalink-src
+          # 版本表：MSYS2 包实际版本（去掉包修订后缀）
+          : > lib-rows.txt
+          pkg_row() {  # $1=显示名 $2=包名
+            v=$(pacman -Q "mingw-w64-ucrt-x86_64-$2" | awk '{print $2}' | sed -E 's/-[0-9]+$//')
+            echo "| $1 | $v | MSYS2 预编译 | Windows |" >> lib-rows.txt
+          }
+          pkg_row OpenSSL openssl
+          pkg_row zlib zlib
+          pkg_row libunistring libunistring
+          pkg_row libidn2 libidn2
+          pkg_row libpsl libpsl
+          pkg_row PCRE2 pcre2
+          pkg_row c-ares c-ares
+          pkg_row gettext-runtime gettext-runtime
+          pkg_row libiconv libiconv
+          pkg_row libproxy libproxy
+          pkg_row glib glib2
+          pkg_row libffi libffi
+          pkg_row libgpg-error libgpg-error
+          pkg_row libassuan libassuan
+          pkg_row expat expat
+          echo "| gpgme | $GPGME_VERSION | 源码编译 | Windows |" >> lib-rows.txt
+          echo "| libmetalink | $LIBMETALINK_VERSION | 源码编译 | Windows |" >> lib-rows.txt
+          cat lib-rows.txt
+          ls /ucrt64/lib/libproxy.a /ucrt64/lib/libssl.a
+
+      - name: Build gpgme + libmetalink from source [windows]
+        if: matrix.os_name == 'windows'
         shell: msys2 {0}
         run: |
           set -eu
           . ./versions.env
           prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-          export CPPFLAGS="-I$prefix/include"
-          export CFLAGS="-fPIC -O2"
-          export CXXFLAGS="-fPIC -O2"
-          export LDFLAGS="-L$prefix/lib"
-          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-          export PATH="$prefix/bin:$PATH"
-          echo "== expat $EXPAT_VERSION"
-          cmake -S expat-src -B expat-build \
-            -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
-            -DEXPAT_SHARED_LIBS=OFF -DEXPAT_BUILD_TOOLS=OFF \
-            -DEXPAT_BUILD_EXAMPLES=OFF -DEXPAT_BUILD_TESTS=OFF -DEXPAT_BUILD_DOCS=OFF \
-            -DCMAKE_POSITION_INDEPENDENT_CODE=ON
-          cmake --build expat-build -j "$jobs"
-          cmake --install expat-build
-          echo "== libgpg-error $LIBGPG_ERROR_VERSION"
-          cd libgpg-error-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath
-          make -j"$jobs" && make install
-          cd ..
-          echo "== libassuan $LIBASSUAN_VERSION"
-          cd libassuan-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-rpath \
-            --with-libgpg-error-prefix="$prefix"
-          make -j"$jobs" && make install
-          cd ..
+          mkdir -p "$prefix"
+          jobs="$(nproc)"
+          export CPPFLAGS="-I/ucrt64/include"
+          export CFLAGS="-O2"
+          export LDFLAGS="-L/ucrt64/lib"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          export PATH="/ucrt64/bin:$PATH"
           echo "== gpgme $GPGME_VERSION"
           cd gpgme-src
           ./configure --prefix="$prefix" --disable-shared --enable-static \
-            --with-libgpg-error-prefix="$prefix" --with-libassuan-prefix="$prefix" \
+            --with-libgpg-error-prefix=/ucrt64 --with-libassuan-prefix=/ucrt64 \
             --enable-languages=cl --disable-gpg-test --disable-gpgsm-test \
             --disable-g13-test --disable-gpgconf-test --disable-glibtest
           make -j"$jobs" && make install
@@ -670,107 +416,29 @@ jobs:
           ./configure --prefix="$prefix" --disable-shared --enable-static
           make -j"$jobs" && make install
           cd ..
-          {
-            echo "- expat $EXPAT_VERSION"
-            echo "- libgpg-error $LIBGPG_ERROR_VERSION"
-            echo "- libassuan $LIBASSUAN_VERSION"
-            echo "- gpgme $GPGME_VERSION"
-            echo "- libmetalink $LIBMETALINK_VERSION"
-          } >> lib-versions.txt
-          echo "METALINK_OK=1" >> versions.env
-          echo "metalink stack OK"
+          ls "$prefix/lib"/*.a
 
-      - name: Build libproxy stack (libffi + glib + libproxy, optional) [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        continue-on-error: true
-        run: |
-          set -eu
-          . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
-          prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-          export CPPFLAGS="-I$prefix/include"
-          export CFLAGS="-fPIC -O2"
-          export CXXFLAGS="-fPIC -O2"
-          export LDFLAGS="-L$prefix/lib"
-          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
-          export PATH="$prefix/bin:$PATH"
-          echo "== libffi $LIBFFI_VERSION"
-          cd libffi-src
-          ./configure --prefix="$prefix" --disable-shared --enable-static --disable-docs
-          make -j"$jobs" && make install
-          cd ..
-          echo "== glib $GLIB_VERSION"
-          meson setup glib-build glib-src \
-            --prefix="$prefix" --libdir=lib --default-library=static \
-            -Dtests=false -Dintrospection=disabled -Dselinux=disabled \
-            -Dxattr=false -Dlibmount=disabled -Dnls=disabled \
-            -Dsysprof=disabled -Ddtrace=false -Dsystemtap=false \
-            -Dglib_debug=disabled -Dman-pages=disabled -Ddocumentation=false
-          meson compile -C glib-build -j "$jobs"
-          meson install -C glib-build
-          echo "== libproxy $LIBPROXY_VERSION"
-          # 上游 backend 只有 shared_library，改 both_libraries 才能静态链入 wget
-          sed -i 's/shared_library(/both_libraries(/' \
-            libproxy-src/src/backend/meson.build
-          proxy_opts="-Dconfig-gnome=false -Dconfig-kde=false -Dconfig-xdp=false \
-            -Dconfig-osx=false -Dpacrunner-duktape=false -Dvapi=false \
-            -Dcurl=false -Dintrospection=false -Ddocs=false -Dtests=false"
-          if [ "$OS_NAME" = windows ]; then
-            proxy_opts="$proxy_opts -Dconfig-sysconfig=false"
-          else
-            proxy_opts="$proxy_opts -Dconfig-windows=false"
-          fi
-          meson setup libproxy-build libproxy-src \
-            --prefix="$prefix" --libdir=lib --default-library=static $proxy_opts
-          meson compile -C libproxy-build -j "$jobs"
-          meson install -C libproxy-build
-          rm -f "$prefix"/lib/libproxy.so* "$prefix"/lib/libpxbackend*.so* \
-                "$prefix"/lib/libproxy*.dll* "$prefix"/bin/libproxy*.dll* \
-                "$prefix"/bin/libpxbackend*.dll*
-          ls "$prefix"/lib/libproxy.a "$prefix"/lib/libpxbackend*.a
-          {
-            echo "- libffi $LIBFFI_VERSION"
-            echo "- glib $GLIB_VERSION"
-            echo "- libproxy $LIBPROXY_VERSION"
-          } >> lib-versions.txt
-          echo "LIBPROXY_OK=1" >> versions.env
-          echo "libproxy stack OK"
-
+      # ---------- wget 本体（两平台脚本分开写，shell 不同） ----------
       - name: Build wget [linux]
         if: matrix.os_name == 'linux'
         shell: bash
         run: |
           set -eu
           . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
           prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
           export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export LDFLAGS="-L$prefix/lib"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
           export PATH="$prefix/bin:$PATH"
-          if [ "$OS_NAME" = windows ]; then
-            # 全静态：prefix 里只有 .a，-static 再静态链 libgcc/pthread
-            export LDFLAGS="-L$prefix/lib -static"
-          else
-            # glibc 动态、依赖全静态：prefix 里只有 .a，-lxxx 只能链到静态版
-            export LDFLAGS="-L$prefix/lib"
-          fi
           cd wget-src
-          # 选项名已对照 wget 1.25.0 ./configure --help 核实
+          # OpenSSL 4 补丁：SSLv3_client_method 已移除（Gentoo/Debian 同款一行）
+          sed -i 's|#ifndef OPENSSL_NO_SSL3_METHOD|#if !defined OPENSSL_NO_SSL3_METHOD \&\& OPENSSL_VERSION_NUMBER < 0x40000000L|' src/openssl.c
+          grep -n 'OPENSSL_VERSION_NUMBER < 0x40000000L' src/openssl.c
           opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=$prefix \
-            --with-libpsl --with-cares --enable-nls --disable-rpath"
-          if [ "$OS_NAME" = windows ]; then
-            opts="$opts --with-libintl-prefix=$prefix"
-          fi
-          if [ "${METALINK_OK:-0}" = 1 ]; then
-            opts="$opts --with-metalink --with-gpgme-prefix=$prefix"
-            echo "metalink: enabled"
-          else
-            echo "::warning::metalink 栈未编成，本次不启用 metalink"
-          fi
+            --with-libpsl --with-cares --enable-nls --disable-rpath \
+            --with-metalink --with-gpgme-prefix=$prefix"
           if [ "${LIBPROXY_OK:-0}" = 1 ]; then
             opts="$opts --enable-libproxy"
             export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
@@ -780,7 +448,7 @@ jobs:
             echo "::warning::libproxy 栈未编成，本次不启用 libproxy"
           fi
           ./configure $opts
-          make -j"$jobs"
+          make -j"$(nproc)"
 
       - name: Build wget [windows]
         if: matrix.os_name == 'windows'
@@ -788,84 +456,59 @@ jobs:
         run: |
           set -eu
           . ./versions.env
-          OS_NAME="${{ matrix.os_name }}"
           prefix="$PWD/static-libs"
-          jobs="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
-          export CPPFLAGS="-I$prefix/include"
-          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          # 删掉要静态链的库的 .dll.a 导入库，杜绝链成动态
+          for l in ssl crypto z unistring idn2 psl pcre2-8 cares intl iconv \
+                   proxy pxbackend-1.0 glib-2.0 gobject-2.0 gio-2.0 gmodule-2.0 \
+                   ffi gpg-error assuan expat; do
+            rm -f "/ucrt64/lib/lib$l.dll.a"
+          done
+          export CPPFLAGS="-I$prefix/include -I/ucrt64/include"
+          export CFLAGS="-O2"
+          export LDFLAGS="-L$prefix/lib -L/ucrt64/lib -static"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:/ucrt64/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
-          export PATH="$prefix/bin:$PATH"
-          if [ "$OS_NAME" = windows ]; then
-            # 全静态：prefix 里只有 .a，-static 再静态链 libgcc/pthread
-            export LDFLAGS="-L$prefix/lib -static"
-          else
-            # glibc 动态、依赖全静态：prefix 里只有 .a，-lxxx 只能链到静态版
-            export LDFLAGS="-L$prefix/lib"
-          fi
+          export PATH="$prefix/bin:/ucrt64/bin:$PATH"
           cd wget-src
-          # 选项名已对照 wget 1.25.0 ./configure --help 核实
-          opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=$prefix \
-            --with-libpsl --with-cares --enable-nls --disable-rpath"
-          if [ "$OS_NAME" = windows ]; then
-            opts="$opts --with-libintl-prefix=$prefix"
-          fi
-          if [ "${METALINK_OK:-0}" = 1 ]; then
-            opts="$opts --with-metalink --with-gpgme-prefix=$prefix"
-            echo "metalink: enabled"
-          else
-            echo "::warning::metalink 栈未编成，本次不启用 metalink"
-          fi
-          if [ "${LIBPROXY_OK:-0}" = 1 ]; then
+          sed -i 's|#ifndef OPENSSL_NO_SSL3_METHOD|#if !defined OPENSSL_NO_SSL3_METHOD \&\& OPENSSL_VERSION_NUMBER < 0x40000000L|' src/openssl.c
+          grep -n 'OPENSSL_VERSION_NUMBER < 0x40000000L' src/openssl.c
+          opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=/ucrt64 \
+            --with-libpsl --with-cares --enable-nls --with-libintl-prefix=/ucrt64 \
+            --disable-rpath --with-metalink --with-gpgme-prefix=$prefix"
+          if [ -f /ucrt64/lib/libproxy.a ]; then
             opts="$opts --enable-libproxy"
-            export LIBPROXY_CFLAGS="-I$prefix/include/libproxy $(pkg-config --cflags gobject-2.0)"
-            export LIBPROXY_LIBS="-L$prefix/lib -lproxy -lpxbackend-1.0 $(pkg-config --static --libs gio-2.0 gobject-2.0)"
-            echo "libproxy: enabled"
+            backend=""
+            [ -f /ucrt64/lib/libpxbackend-1.0.a ] && backend="-lpxbackend-1.0"
+            export LIBPROXY_CFLAGS="-I/ucrt64/include/libproxy $(pkg-config --cflags gobject-2.0)"
+            export LIBPROXY_LIBS="-L/ucrt64/lib -lproxy $backend $(pkg-config --static --libs gio-2.0 gobject-2.0)"
+            echo "libproxy: enabled (backend static: ${backend:-none})"
           else
-            echo "::warning::libproxy 栈未编成，本次不启用 libproxy"
+            echo "::warning::MSYS2 无 libproxy 静态库，本次不启用 libproxy"
           fi
           ./configure $opts
-          make -j"$jobs"
+          make -j"$(nproc)"
 
       - name: Verify and package [linux]
         if: matrix.os_name == 'linux'
         shell: bash
         run: |
           set -eu
-          OS_NAME="${{ matrix.os_name }}"
-          if [ "$OS_NAME" = windows ]; then
-            out="wget-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
-            cp wget-src/src/wget.exe "$out"
-            # Windows 版 OpenSSL 不读系统证书库，随包附官方 CA bundle
-            curl -fsSL -o ca-bundle.crt https://curl.se/ca/cacert.pem
-          else
-            out="wget-${{ inputs.version }}-${{ matrix.arch }}-linux"
-            cp wget-src/src/wget "$out"
-          fi
+          out="wget-${{ inputs.version }}-${{ matrix.arch }}-linux"
+          cp wget-src/src/wget "$out"
           strip "$out" || true
           "./$out" --version | tee version.txt
           grep -q '^GNU Wget ${{ inputs.version }}' version.txt
-          for feat in +https +iri +psl +ipv6; do
+          for feat in +https +iri +psl +ipv6 +metalink +gpgme +nls +cares; do
             grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
           done
-          if [ "$OS_NAME" = linux ]; then
-            grep -q -- '+metalink' version.txt || { echo '::error::缺少 +metalink'; exit 1; }
-            grep -q -- '+gpgme' version.txt || { echo '::error::缺少 +gpgme'; exit 1; }
-            ldd "$out"
-            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libmetalink|libgpgme|libassuan|libgpg-error|libexpat|libz\.so'; then
-              echo '::error::仍有动态链接的自编依赖库'
-              exit 1
-            fi
-            "./$out" -qO- https://example.com/ | grep -qi 'example domain'
-          else
-            objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
-            if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI'; then
-              echo '::error::仍有非系统 DLL 依赖'
-              exit 1
-            fi
-            "./$out" --ca-certificate=ca-bundle.crt -qO- https://example.com/ | grep -qi 'example domain'
+          ldd "$out"
+          if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libmetalink|libgpgme|libassuan|libgpg-error|libexpat|libz\.so'; then
+            echo '::error::仍有动态链接的自编依赖库'
+            exit 1
           fi
+          "./$out" -qO- https://example.com/ | grep -qi 'example domain'
           echo "https 实测下载 OK"
-          cp lib-versions.txt "lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-linux.md"
           sha256sum "$out" > "$out.sha256"
           ls -la "$out"
 
@@ -874,41 +517,24 @@ jobs:
         shell: msys2 {0}
         run: |
           set -eu
-          OS_NAME="${{ matrix.os_name }}"
-          if [ "$OS_NAME" = windows ]; then
-            out="wget-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
-            cp wget-src/src/wget.exe "$out"
-            # Windows 版 OpenSSL 不读系统证书库，随包附官方 CA bundle
-            curl -fsSL -o ca-bundle.crt https://curl.se/ca/cacert.pem
-          else
-            out="wget-${{ inputs.version }}-${{ matrix.arch }}-linux"
-            cp wget-src/src/wget "$out"
-          fi
+          out="wget-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
+          cp wget-src/src/wget.exe "$out"
           strip "$out" || true
+          # Windows 版 OpenSSL 不读系统证书库，随包附官方 CA bundle
+          curl -fsSL -o ca-bundle.crt https://curl.se/ca/cacert.pem
           "./$out" --version | tee version.txt
           grep -q '^GNU Wget ${{ inputs.version }}' version.txt
-          for feat in +https +iri +psl +ipv6; do
+          for feat in +https +iri +psl +ipv6 +metalink +gpgme +nls +cares; do
             grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
           done
-          if [ "$OS_NAME" = linux ]; then
-            grep -q -- '+metalink' version.txt || { echo '::error::缺少 +metalink'; exit 1; }
-            grep -q -- '+gpgme' version.txt || { echo '::error::缺少 +gpgme'; exit 1; }
-            ldd "$out"
-            if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libpcre2|libcares|libproxy|libuuid|libintl|libglib|libgio|libffi|libmetalink|libgpgme|libassuan|libgpg-error|libexpat|libz\.so'; then
-              echo '::error::仍有动态链接的自编依赖库'
-              exit 1
-            fi
-            "./$out" -qO- https://example.com/ | grep -qi 'example domain'
-          else
-            objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
-            if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI'; then
-              echo '::error::仍有非系统 DLL 依赖'
-              exit 1
-            fi
-            "./$out" --ca-certificate=ca-bundle.crt -qO- https://example.com/ | grep -qi 'example domain'
+          objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
+          if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI'; then
+            echo '::error::仍有非系统 DLL 依赖'
+            exit 1
           fi
+          "./$out" --ca-certificate=ca-bundle.crt -qO- https://example.com/ | grep -qi 'example domain'
           echo "https 实测下载 OK"
-          cp lib-versions.txt "lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-windows.md"
           sha256sum "$out" > "$out.sha256"
           ls -la "$out"
 
@@ -918,7 +544,7 @@ jobs:
           path: |
             wget-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
             wget-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
-            lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt
+            lib-rows-${{ matrix.arch }}-${{ matrix.os_name }}.md
             ca-bundle.crt
           if-no-files-found: error
 
@@ -937,23 +563,25 @@ jobs:
           cat *.sha256 > SHA256SUMS.txt
           ls -la
           {
-            echo "GNU Wget ${{ inputs.version }} 静态版，各依赖库构建时 latest 源码静态编入。"
+            echo "GNU Wget ${{ inputs.version }} 静态版。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库 + gpgme/libmetalink 源码编，单文件 exe 只依赖系统 DLL。wget 打了 OpenSSL 4 兼容补丁（SSLv3_client_method），三端统一 OpenSSL latest。"
             echo
             echo "## 平台"
-            echo "- Linux x86_64（glibc 动态，依赖全静态）"
-            echo "- Linux aarch64（glibc 动态，依赖全静态）"
-            echo "- Windows x86_64（单文件 exe，只依赖系统 DLL）"
+            echo "- Linux x86_64"
+            echo "- Linux aarch64"
+            echo "- Windows x86_64（libuuid 不含，其余功能与 Linux 对齐）"
             echo
             echo "Windows 版 OpenSSL 不读系统证书库，https 需带随包的 ca-bundle.crt："
             echo '`wget --ca-certificate=ca-bundle.crt https://...`，或在 wgetrc 里写 `ca_certificate=ca-bundle.crt`。'
             echo
             echo "NLS 已启用编译，但翻译文件不随单文件分发，界面回退英文。"
             echo
-            echo "## 库版本（Linux x86_64，构建时 latest）"
-            cat lib-versions-x86_64-linux.txt
+            echo "## 库版本（构建时实际版本）"
             echo
-            echo "## 库版本（Windows x86_64，构建时 latest）"
-            cat lib-versions-x86_64-windows.txt
+            echo "| 库 | 版本 | 来源 | 适用平台 |"
+            echo "|---|---|---|---|"
+            echo "| wget | ${{ inputs.version }} | 源码编译 | 全部 |"
+            cat lib-rows-x86_64-linux.md
+            cat lib-rows-x86_64-windows.md
           } > ../release-body.md
           cat ../release-body.md
       - uses: softprops/action-gh-release@v2
