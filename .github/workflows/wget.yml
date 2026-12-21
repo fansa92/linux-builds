@@ -6,6 +6,8 @@ name: wget Release Build (static, latest libs)
 # - Windows x86_64：混合路线。多数库用 MSYS2 ucrt64 预编译静态 .a
 #   （版本与上游 latest 齐平），gpgme（包无静态 .a）与 libmetalink
 #   （无包）源码静态编；libuuid Windows 跳过。产物只剩系统 DLL。
+#   https 证书走补丁加载 Windows 系统 ROOT 证书库，单文件直接用，
+#   不再随包 ca-bundle.crt。
 # wget 1.25.0 与 OpenSSL 4 只有一个不兼容点（SSLv3_client_method 被删），
 # 打 Gentoo/Debian 的一行补丁后三端统一用 OpenSSL latest。
 # 实际库版本写入 lib-rows-*.md，Release 说明以 Markdown 表格列出。
@@ -527,6 +529,61 @@ jobs:
           cd wget-src
           sed -i 's|#ifndef OPENSSL_NO_SSL3_METHOD|#if !defined OPENSSL_NO_SSL3_METHOD \&\& OPENSSL_VERSION_NUMBER < 0x40000000L|' src/openssl.c
           grep -n 'OPENSSL_VERSION_NUMBER < 0x40000000L' src/openssl.c
+          # Windows 系统证书库补丁：ssl_init 里把 Windows ROOT 证书库加载进
+          # OpenSSL 信任库（crypt32 CertOpenSystemStoreA/CertEnumCertificatesInStore
+          # + d2i_X509/X509_STORE_add_cert），https 不再需要随包 ca-bundle.crt；
+          # 用户显式 --ca-certificate 仍在其后叠加加载，不冲突
+          cat > /tmp/patch_winstore.pl <<'PERL'
+          use strict; use warnings;
+          local $/;
+          open my $fh, '<', 'src/openssl.c' or die $!;
+          my $s = <$fh>; close $fh;
+          exit 0 if $s =~ /load_windows_root_store/;
+          my $helper = <<'C';
+          #ifdef WINDOWS
+          /* Load the Windows system ROOT certificate store into the OpenSSL
+             trust store, so https works without a bundled ca-bundle.crt.
+             Certificates stay current with Windows updates. */
+          #include <wincrypt.h>
+          #undef X509_NAME
+          #undef X509_CERT_PAIR
+          #undef X509_EXTENSIONS
+          #undef PKCS7_ISSUER_AND_SERIAL
+          #undef PKCS7_SIGNER_INFO
+          static void
+          load_windows_root_store (SSL_CTX *ctx)
+          {
+            HCERTSTORE store = CertOpenSystemStoreA (NULL, "ROOT");
+            PCCERT_CONTEXT cert = NULL;
+            X509_STORE *xstore;
+            if (!store)
+              return;
+            xstore = SSL_CTX_get_cert_store (ctx);
+            while ((cert = CertEnumCertificatesInStore (store, cert)) != NULL)
+              {
+                const unsigned char *p = cert->pbCertEncoded;
+                X509 *x = d2i_X509 (NULL, &p, (long) cert->cbCertEncoded);
+                if (x)
+                  {
+                    X509_STORE_add_cert (xstore, x);
+                    X509_free (x);
+                  }
+              }
+            CertCloseStore (store, 0);
+            ERR_clear_error ();
+          }
+          #endif
+          C
+          $s =~ s/(static SSL_CTX \*ssl_ctx;)/$1\n$helper/
+            or die "anchor ssl_ctx not found";
+          $s =~ s/(SSL_CTX_set_default_verify_paths\s*\(\s*ssl_ctx\s*\);)/$1\n#ifdef WINDOWS\n  load_windows_root_store (ssl_ctx);\n#endif/
+            or die "anchor set_default_verify_paths not found";
+          open my $out, '>', 'src/openssl.c' or die $!;
+          print $out $s; close $out;
+          print "windows root store patch applied\n";
+          PERL
+          perl /tmp/patch_winstore.pl
+          grep -n 'load_windows_root_store' src/openssl.c
           opts="--prefix=$prefix/wget --with-ssl=openssl --with-libssl-prefix=/ucrt64 \
             --with-libpsl --with-cares --enable-nls --with-libintl-prefix=/ucrt64 \
             --disable-rpath --with-metalink --with-gpgme-prefix=$prefix"
@@ -582,8 +639,6 @@ jobs:
           out="wget-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
           cp wget-src/src/wget.exe "$out"
           strip "$out" || true
-          # Windows 版 OpenSSL 不读系统证书库，随包附官方 CA bundle
-          curl -fsSL -o ca-bundle.crt https://curl.se/ca/cacert.pem
           "./$out" --version | tee version.txt
           grep -q '^GNU Wget ${{ inputs.version }}' version.txt
           for feat in +https +iri +psl +ipv6 +metalink +gpgme +nls +cares; do
@@ -594,8 +649,10 @@ jobs:
             echo '::error::仍有非系统 DLL 依赖'
             exit 1
           fi
-          "./$out" --ca-certificate=ca-bundle.crt -qO- https://example.com/ | grep -qi 'example domain'
-          echo "https 实测下载 OK"
+          # 裸跑 https：不带 --ca-certificate，靠补丁加载 Windows 系统 ROOT
+          # 证书库验签，必须成功才算过
+          "./$out" -qO- https://example.com/ | grep -qi 'example domain'
+          echo "https 裸跑实测下载 OK（Windows 系统证书库）"
           cp lib-rows.txt "lib-rows-${{ matrix.arch }}-windows.md"
           sha256sum "$out" > "$out.sha256"
           ls -la "$out"
@@ -607,7 +664,6 @@ jobs:
             wget-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
             wget-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
             lib-rows-${{ matrix.arch }}-${{ matrix.os_name }}.md
-            ca-bundle.crt
           if-no-files-found: error
 
   release:
@@ -633,8 +689,7 @@ jobs:
             echo "- Linux aarch64"
             echo "- Windows x86_64（libuuid 不含，其余功能与 Linux 对齐）"
             echo
-            echo "Windows 版 OpenSSL 不读系统证书库，https 需带随包的 ca-bundle.crt："
-            echo '`wget --ca-certificate=ca-bundle.crt https://...`，或在 wgetrc 里写 `ca_certificate=ca-bundle.crt`。'
+            echo "Windows 版已打补丁加载 Windows 系统 ROOT 证书库，https 单文件直接用，不需要 ca-bundle.crt；证书随 Windows 更新保持最新。显式 --ca-certificate 仍可叠加使用。"
             echo
             echo "NLS 已启用编译，但翻译文件不随单文件分发，界面回退英文。"
             echo
@@ -655,6 +710,5 @@ jobs:
           files: |
             dist/wget-*-linux
             dist/wget-*-windows.exe
-            dist/ca-bundle.crt
             dist/SHA256SUMS.txt
           body_path: release-body.md
