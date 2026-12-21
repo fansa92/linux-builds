@@ -186,7 +186,7 @@ jobs:
                            --add-module=$GITHUB_WORKSPACE/modules/zstd-nginx-module)
             extra=(--with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
                    --with-file-aio
-                   "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2"
+                   "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2 -Wno-error=unterminated-string-initialization"
                    "--with-ld-opt=-L$GITHUB_WORKSPACE/static-libs/lib -Wl,-Bstatic -lssl -lcrypto -lexslt -lxslt -lxml2 -ljansson -Wl,-Bdynamic -llzma -lm -ldl -lpthread")
           else
             # Homebrew openssl@3 / pcre2：删 dylib 强制静态链入
