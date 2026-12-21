@@ -626,7 +626,7 @@ jobs:
           static void
           load_windows_root_store (SSL_CTX *ctx)
           {
-            HCERTSTORE store = CertOpenSystemStoreA (NULL, "ROOT");
+            HCERTSTORE store = CertOpenSystemStoreA ((HCRYPTPROV_LEGACY) 0, "ROOT");
             PCCERT_CONTEXT cert = NULL;
             X509_STORE *xstore;
             if (!store)
