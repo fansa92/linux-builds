@@ -537,7 +537,9 @@ jobs:
           # configure 的 libssl 测试调用 SSL_library_init（OpenSSL 4 已删，
           # MSYS2 的 OpenSSL 又是 no-deprecated 构建），预置缓存变量跳过该测试；
           # 手动链接测试已证明 libssl 可用
-          ./configure $opts ac_cv_libssl=yes
+          # gl_cv_var___daylight: gnulib 的 __daylight 宏与 mingw-w64 UCRT
+          # time.h 冲突（daylight redeclared），预置为 __daylight 跳过该 define
+          ./configure $opts ac_cv_libssl=yes gl_cv_var___daylight=__daylight
           make -j"$(nproc)"
 
       - name: Verify and package [linux]
