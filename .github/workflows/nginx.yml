@@ -1,9 +1,9 @@
-name: nginx Release Build (OpenSSL 3.5)
+name: nginx Release Build (latest libs)
 
 # 简单版：直接用 GitHub 默认 runner 原生编译，不用 Alpine/QEMU 交叉。
 # Linux: ubuntu-latest (x86_64) + ubuntu-24.04-arm (aarch64)
 # macOS: macos-latest (arm64) + macos-26-intel (x86_64)
-# OpenSSL 3.5 源码静态编入 nginx（Ubuntu 默认 3.0 无后量子 MLKEM；
+# 所有库构建时动态取 latest，OpenSSL 源码静态编入 nginx（Ubuntu 默认 3.0 无后量子 MLKEM；
 # macOS 用 Homebrew openssl@3 静态库），默认协商 X25519MLKEM768。
 
 on:
@@ -28,7 +28,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  OPENSSL_VERSION: 3.5.10
+  # 库版本不写死：fetch 步动态取 latest，实际版本写入 lib-versions.txt
   # 第三方模块（取各仓库最新版本 tag，auth-jwt 用 kjdev fork 带子模块）
   NGINX_MODULES: >-
     nginx/njs
@@ -38,6 +38,9 @@ env:
     openresty/echo-nginx-module
     openresty/headers-more-nginx-module
     openresty/set-misc-nginx-module
+    nginx/nginx-acme
+    google/ngx_brotli
+    tokers/zstd-nginx-module
 
 jobs:
   build:
@@ -57,7 +60,11 @@ jobs:
         if: matrix.os_name == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential perl liblzma-dev pkg-config xz-utils
+          sudo apt-get install -y build-essential perl liblzma-dev pkg-config xz-utils libclang-dev
+
+      - name: Install Rust toolchain (Linux, for nginx-acme)
+        if: matrix.os_name == 'linux'
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install build deps (macOS)
         if: matrix.os_name == 'macos'
@@ -71,23 +78,60 @@ jobs:
           curl -fsSL "https://nginx.org/download/nginx-${{ inputs.version }}.tar.gz" | tar xz
           mv "nginx-${{ inputs.version }}" nginx-src
           if [ "${{ matrix.os_name }}" = linux ]; then
+            # 全部库动态取 latest：GitHub releases/latest 去 tag 前缀，
+            # GNOME 两库解析官方 cache.json 取最高版本 tar.xz
+            latest() { gh api "repos/$1/releases/latest" --jq .tag_name | sed -E 's/^(openssl-|pcre2-|v)//'; }
+            gnome_latest() {
+              curl -fsSL "https://download.gnome.org/sources/$1/cache.json" | python3 -c "
+          import json,sys
+          d=json.load(sys.stdin)[1]['$1']
+          vers=[v for v,x in d.items() if 'tar.xz' in x]
+          print(sorted(vers,key=lambda s:[int(p) for p in s.split('.')])[-1])"
+            }
+            OPENSSL_VERSION=$(latest openssl/openssl)
+            PCRE2_VERSION=$(latest PCRE2Project/pcre2)
+            ZLIB_VERSION=$(latest madler/zlib)
+            JANSSON_VERSION=$(latest akheron/jansson)
+            ZSTD_VERSION=$(latest facebook/zstd)
+            LIBXML2_VERSION=$(gnome_latest libxml2)
+            LIBXSLT_VERSION=$(gnome_latest libxslt)
+            {
+              echo "- OpenSSL $OPENSSL_VERSION"
+              echo "- PCRE2 $PCRE2_VERSION"
+              echo "- zlib $ZLIB_VERSION"
+              echo "- libxml2 $LIBXML2_VERSION"
+              echo "- libxslt $LIBXSLT_VERSION"
+              echo "- jansson $JANSSON_VERSION"
+              echo "- zstd $ZSTD_VERSION"
+            } > lib-versions.txt
+            cat lib-versions.txt
+            # 实际版本传给后续 step
+            {
+              echo "OPENSSL_VERSION=$OPENSSL_VERSION"
+              echo "LIBXML2_VERSION=$LIBXML2_VERSION"
+              echo "LIBXSLT_VERSION=$LIBXSLT_VERSION"
+              echo "JANSSON_VERSION=$JANSSON_VERSION"
+            } >> "$GITHUB_ENV"
             curl -fsSL "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" | tar xz
             mv "openssl-${OPENSSL_VERSION}" openssl-src
             # pcre2/zlib 按 nginx 官方方式 --with-pcre/--with-zlib 源码静态编入
-            curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.50/pcre2-10.50.tar.gz" | tar xz
-            mv pcre2-10.50 pcre2-src
-            curl -fsSL "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz" | tar xz
-            mv zlib-1.3.1 zlib-src
+            curl -fsSL "https://github.com/PCRE2Project/pcre2/releases/download/pcre2-${PCRE2_VERSION}/pcre2-${PCRE2_VERSION}.tar.gz" | tar xz
+            mv "pcre2-${PCRE2_VERSION}" pcre2-src
+            curl -fsSL "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" | tar xz
+            mv "zlib-${ZLIB_VERSION}" zlib-src
             # libxml2/libxslt/jansson：Ubuntu 的 -dev 包不带 .a，源码静态编
-            curl -fsSL "https://download.gnome.org/sources/libxml2/2.14/libxml2-2.14.6.tar.xz" | tar xJ
-            curl -fsSL "https://download.gnome.org/sources/libxslt/1.1/libxslt-1.1.43.tar.xz" | tar xJ
-            curl -fsSL "https://github.com/akheron/jansson/releases/download/v2.14.1/jansson-2.14.1.tar.gz" | tar xz
+            curl -fsSL "https://download.gnome.org/sources/libxml2/${LIBXML2_VERSION%.*}/libxml2-${LIBXML2_VERSION}.tar.xz" | tar xJ
+            curl -fsSL "https://download.gnome.org/sources/libxslt/${LIBXSLT_VERSION%.*}/libxslt-${LIBXSLT_VERSION}.tar.xz" | tar xJ
+            curl -fsSL "https://github.com/akheron/jansson/releases/download/v${JANSSON_VERSION}/jansson-${JANSSON_VERSION}.tar.gz" | tar xz
+            curl -fsSL "https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz" | tar xz
+            mv "zstd-${ZSTD_VERSION}" zstd-src
           fi
           mkdir modules
           for repo in $NGINX_MODULES; do
             name=$(basename "$repo")
-            tag=$(gh api "repos/$repo/tags?per_page=100" --jq '[.[].name | select(test("^v?[0-9]+(\\.[0-9]+)+$"))] | max_by(sub("^v";"") | split(".") | map(tonumber))')
+            tag=$(gh api "repos/$repo/tags?per_page=100" --jq '[.[].name | select(test("^v?[0-9]+(\\.[0-9]+)+(rc[0-9]*)?$"))] | max_by(sub("^v";"") | sub("rc[0-9]*$";"") | split(".") | map(tonumber))')
             echo "$repo @ $tag"
+            echo "- $repo $tag" >> module-versions.txt
             git clone --depth 1 --branch "$tag" --recurse-submodules --shallow-submodules \
               "https://github.com/$repo.git" "modules/$name"
           done
@@ -98,24 +142,28 @@ jobs:
           set -eu
           prefix="$GITHUB_WORKSPACE/static-libs"
           jobs="$(getconf _NPROCESSORS_ONLN)"
-          # OpenSSL 3.5.10 先静态编到 static-libs：nginx --with-openssl 的
+          # OpenSSL latest 先静态编到 static-libs：nginx --with-openssl 的
           # no-shared 会被第三方模块靠后的 -lssl/-lcrypto + ld-opt 的 -Bdynamic
           # 抢成系统共享库，故改预编 .a 再在 ld-opt 的 -Bstatic 段显式链入
           cd "$GITHUB_WORKSPACE/openssl-src"
           ./config --prefix="$prefix" --libdir=lib no-shared no-threads
           make -j"$jobs"
           make install_sw
-          cd "$GITHUB_WORKSPACE/libxml2-2.14.6"
+          cd "$GITHUB_WORKSPACE/libxml2-${LIBXML2_VERSION}"
           ./configure --prefix="$prefix" --disable-shared --enable-static \
             --without-python --without-icu --without-readline --without-http --without-ftp
           make -j"$jobs" && make install
-          cd "$GITHUB_WORKSPACE/libxslt-1.1.43"
+          cd "$GITHUB_WORKSPACE/libxslt-${LIBXSLT_VERSION}"
           ./configure --prefix="$prefix" --disable-shared --enable-static \
             --without-python --without-crypto --with-libxml-prefix="$prefix"
           make -j"$jobs" && make install
-          cd "$GITHUB_WORKSPACE/jansson-2.14.1"
+          cd "$GITHUB_WORKSPACE/jansson-${JANSSON_VERSION}"
           ./configure --prefix="$prefix" --disable-shared --enable-static
           make -j"$jobs" && make install
+          cd "$GITHUB_WORKSPACE/zstd-src"
+          make -j"$jobs" -C lib libzstd.a
+          install -m644 lib/libzstd.a "$prefix/lib/"
+          install -m644 lib/zstd.h lib/zdict.h lib/zstd_errors.h "$prefix/include/"
           ls -la "$prefix/lib"/*.a
 
       - name: Configure and build
@@ -123,7 +171,18 @@ jobs:
           set -eu
           cd nginx-src
           extra=()
+          linux_modules=()
           if [ "${{ matrix.os_name }}" = linux ]; then
+            # nginx-acme (Rust/openssl-sys) 与 nginx 用同一份静态 OpenSSL
+            export OPENSSL_DIR="$GITHUB_WORKSPACE/static-libs"
+            export OPENSSL_INCLUDE_DIR="$GITHUB_WORKSPACE/static-libs/include"
+            export OPENSSL_LIB_DIR="$GITHUB_WORKSPACE/static-libs/lib"
+            export OPENSSL_STATIC=1
+            export ZSTD_INC="$GITHUB_WORKSPACE/static-libs/include"
+            export ZSTD_LIB="$GITHUB_WORKSPACE/static-libs/lib"
+            linux_modules=(--add-module=$GITHUB_WORKSPACE/modules/nginx-acme
+                           --add-module=$GITHUB_WORKSPACE/modules/ngx_brotli
+                           --add-module=$GITHUB_WORKSPACE/modules/zstd-nginx-module)
             extra=(--with-pcre="$GITHUB_WORKSPACE/pcre2-src" --with-zlib="$GITHUB_WORKSPACE/zlib-src"
                    --with-file-aio
                    "--with-cc-opt=-I$GITHUB_WORKSPACE/static-libs/include -I$GITHUB_WORKSPACE/static-libs/include/libxml2"
@@ -172,22 +231,25 @@ jobs:
             --add-module=$GITHUB_WORKSPACE/modules/nginx-keyval \
             --add-module=$GITHUB_WORKSPACE/modules/echo-nginx-module \
             --add-module=$GITHUB_WORKSPACE/modules/headers-more-nginx-module \
-            --add-module=$GITHUB_WORKSPACE/modules/set-misc-nginx-module
+            --add-module=$GITHUB_WORKSPACE/modules/set-misc-nginx-module \
+            "${linux_modules[@]}"
           make -j"$(getconf _NPROCESSORS_ONLN)"
 
-      - name: Verify OpenSSL 3.5 and package
+      - name: Verify OpenSSL version and package
         run: |
           set -eu
           ./nginx-src/objs/nginx -V 2>&1 | tee version.txt
-          grep -q 'built with OpenSSL 3\.5' version.txt
+          grep -q "built with OpenSSL ${OPENSSL_VERSION}" version.txt
           if [ "${{ matrix.os_name }}" = linux ]; then
             ldd nginx-src/objs/nginx
-            if ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2'; then
-              echo '::error::仍有动态链接的 ssl/crypto/xml2/jansson/pcre2'
+            if ldd nginx-src/objs/nginx | grep -E 'libssl|libcrypto|libxml2|libjansson|libpcre2|libbrotli|libzstd'; then
+              echo '::error::仍有动态链接的 ssl/crypto/xml2/jansson/pcre2/brotli/zstd'
               exit 1
             fi
           fi
           out="nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}"
+          cp module-versions.txt "module-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt"
+          cp lib-versions.txt "lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt"
           cp nginx-src/objs/nginx "$out"
           strip "$out" || true
           shasum -a 256 "$out" > "$out.sha256" 2>/dev/null || sha256sum "$out" > "$out.sha256"
@@ -198,6 +260,8 @@ jobs:
           path: |
             nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
             nginx-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}.sha256
+            module-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt
+            lib-versions-${{ matrix.arch }}-${{ matrix.os_name }}.txt
           if-no-files-found: error
 
   release:
@@ -209,17 +273,31 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Merge checksums
+      - name: Merge checksums and generate release body
         run: |
           cd dist
           cat *.sha256 > SHA256SUMS.txt
           ls -la
+          {
+            echo "nginx ${{ inputs.version }}，各库 latest 静态编入，支持 X25519MLKEM768 后量子。"
+            echo
+            echo "## 架构"
+            echo "- Linux x86_64"
+            echo "- Linux aarch64"
+            echo
+            echo "## 库版本（构建时 latest）"
+            cat lib-versions-x86_64-linux.txt
+            echo
+            echo "## 第三方模块版本"
+            cat module-versions-x86_64-linux.txt
+          } > ../release-body.md
+          cat ../release-body.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: nginx-${{ inputs.version }}
-          name: nginx ${{ inputs.version }} (OpenSSL 3.5)
+          name: nginx ${{ inputs.version }}
           prerelease: ${{ inputs.prerelease }}
-          files: dist/*
-          body: |
-            nginx ${{ inputs.version }}，OpenSSL 3.5 静态编入，支持 X25519MLKEM768 后量子。
-            Linux x86_64/aarch64、macOS arm64/x86_64。
+          files: |
+            dist/nginx-*
+            dist/SHA256SUMS.txt
+          body_path: release-body.md
