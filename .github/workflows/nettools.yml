@@ -459,7 +459,8 @@ jobs:
           echo "== rsync $RSYNC_VERSION"
           cd rsync-src
           ./configure --prefix="$prefix/tools" \
-            --with-included-popt=no --with-included-zlib=no
+            --with-included-popt=no --with-included-zlib=no \
+            LIBS="-lidn2 -lunistring"
           make -j"$jobs"
           cp rsync ../nettools/rsync
           cd ..
@@ -544,7 +545,7 @@ jobs:
             ./configure --prefix=/ucrt64 $HOST \
               --disable-acl-support --disable-xattr-support \
               --with-included-popt=no --with-included-zlib=no \
-              LIBS="$WINLIBS"
+              LIBS="-lidn2 -lunistring -liconv $WINLIBS"
             make -j"$jobs"
             cp rsync.exe ../nettools/rsync.exe
           }
