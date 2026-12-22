@@ -102,7 +102,8 @@ jobs:
           }
           OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
           ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
-          LIBXML2_VERSION=$(gh_latest GNOME/libxml2 | sed 's/^v//')
+          LIBXML2_VERSION=$(curl -fsSL "https://gitlab.gnome.org/api/v4/projects/GNOME%2Flibxml2/repository/tags?per_page=1" \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["name"].lstrip("v"))')
           CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
           LIBSSH2_VERSION=$(gh_latest libssh2/libssh2 | sed 's/^libssh2-//')
           LIBUV_VERSION=$(gh_latest libuv/libuv | sed 's/^v//')
@@ -303,7 +304,7 @@ jobs:
           export CPPFLAGS="-I/ucrt64/include -DLIBXML_STATIC"
           export CFLAGS="-O2"
           export CXXFLAGS="-O2"
-          export LDFLAGS="-L/ucrt64/lib -static-libstdc++ -static-libgcc"
+          export LDFLAGS="-L/ucrt64/lib -static -static-libstdc++ -static-libgcc"
           export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
           export PATH="/ucrt64/bin:$PATH"
@@ -360,7 +361,7 @@ jobs:
             grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
           done
           objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
-          if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz|USERENV'; then
+          if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz|USERENV|WSOCK32'; then
             echo '::error::仍有非系统 DLL 依赖'
             exit 1
           fi
