@@ -228,6 +228,9 @@ jobs:
           READLINE_VERSION=$(gnu_latest readline readline)
           LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
           LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
+          LIBCAP_VERSION=$(curl -fsSL https://kernel.org/pub/linux/libs/security/linux-privs/libcap2/ \
+            | grep -oE 'libcap-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
+            | sed -E 's/^libcap-(.*)\.tar\.gz$/\1/')
           LIBURCU_VERSION=$(curl -fsSL https://lttng.org/files/urcu/ \
             | grep -oE 'userspace-rcu-[0-9]+(\.[0-9]+)+\.tar\.bz2' | sort -V | tail -1 \
             | sed -E 's/^userspace-rcu-(.*)\.tar\.bz2$/\1/')
@@ -241,7 +244,7 @@ jobs:
           LIBXML2_VERSION=$(curl -fsSL 'https://gitlab.gnome.org/api/v4/projects/GNOME%2Flibxml2/repository/tags?per_page=100' \
             | python3 -c 'import json,sys,re; ts=[t["name"].lstrip("v") for t in json.load(sys.stdin) if re.fullmatch(r"v[0-9]+(\.[0-9]+)+", t["name"])]; print(sorted(ts, key=lambda s:[int(x) for x in s.split(".")])[-1])')
           for v in OPENSSL ZLIB ZSTD LZ4 XXHASH POPT LIBUV JSONC NGHTTP2 \
-                   NCURSES READLINE LIBUNISTRING LIBIDN2 LIBXML2 LIBURCU JANSSON ACL ATTR; do
+                   NCURSES READLINE LIBUNISTRING LIBIDN2 LIBXML2 LIBURCU JANSSON ACL ATTR LIBCAP; do
             eval "echo ${v}_VERSION=\$${v}_VERSION" >> versions.env
           done
           row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
@@ -264,6 +267,7 @@ jobs:
           row jansson "$JANSSON_VERSION"
           row acl "$ACL_VERSION"
           row attr "$ATTR_VERSION"
+          row libcap "$LIBCAP_VERSION"
           dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; mkdir -p "$3"; tar xf "$1" -C "$3" --strip-components=1; }
           dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" openssl-src
           dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" zlib-src
@@ -285,6 +289,7 @@ jobs:
           dl jansson.tar.gz "https://github.com/akheron/jansson/archive/refs/tags/v${JANSSON_VERSION}.tar.gz" jansson-src
           dl acl.tar.xz "https://download.savannah.gnu.org/releases/acl/acl-${ACL_VERSION}.tar.xz" acl-src
           dl attr.tar.xz "https://download.savannah.gnu.org/releases/attr/attr-${ATTR_VERSION}.tar.xz" attr-src
+          dl libcap.tar.gz "https://kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-${LIBCAP_VERSION}.tar.gz" libcap-src
           cat lib-rows.txt
 
       - name: Restore static-libs cache [linux]
@@ -373,6 +378,12 @@ jobs:
             -DJANSSON_BUILD_DOCS=OFF -DJANSSON_EXAMPLES=OFF -DJANSSON_WITHOUT_TESTS=ON
           build_autotools attr-src --disable-nls --disable-rpath
           build_autotools acl-src --disable-nls --disable-rpath
+          echo "== libcap $LIBCAP_VERSION"
+          cd libcap-src
+          make -j"$jobs" prefix="$prefix" lib=lib GOLANG=no
+          make prefix="$prefix" lib=lib GOLANG=no install
+          rm -f "$prefix"/lib/libcap.so* "$prefix"/lib/libpsx.so*
+          cd ..
           ls "$prefix/lib"/*.a
 
       # ---------- Windows：MSYS2 预编译库 ----------
@@ -489,9 +500,9 @@ jobs:
           ./configure --prefix="$prefix/tools" \
             --disable-shared --enable-static --enable-developer \
             --with-openssl="$prefix" --with-libxml2 \
-            --without-lmdb --without-libcap --disable-linux-caps \
-            --without-jemalloc --without-cmocka --disable-dnstap \
-            --without-gssapi --disable-geoip \
+            --with-libidn2="$prefix" \
+            --with-lmdb=no --with-jemalloc=no --with-cmocka=no \
+            --with-gssapi=no --disable-geoip \
             LIBS="-lz -lm -ldl -lpthread"
           make -j"$jobs"
           cp bin/dig/dig ../nettools/dig
@@ -590,9 +601,9 @@ jobs:
             ./configure --prefix=/ucrt64 $HOST \
               --disable-shared --enable-static --enable-developer \
               --with-openssl=/ucrt64 --with-libxml2 \
-              --without-lmdb --without-libcap --disable-linux-caps \
-              --without-jemalloc --without-cmocka --disable-dnstap \
-              --without-gssapi --disable-geoip \
+              --with-libidn2=/ucrt64 \
+              --with-lmdb=no --with-jemalloc=no --with-cmocka=no \
+              --with-gssapi=no --disable-geoip \
               LIBS="-lz -lws2_32 -liphlpapi -ldnsapi -lcrypt32 -lwinpthread"
             make -j"$jobs"
             cp bin/dig/dig.exe ../nettools/dig.exe
@@ -658,7 +669,7 @@ jobs:
           for b in iperf3 rsync socat dig mtr; do
             echo "-- ldd $b"
             ldd "$b" || true
-            if ldd "$b" 2>/dev/null | grep -E 'libssl|libcrypto|libpopt|libxxhash|libzstd|liblz4|libreadline|libncurses|libtinfo|libuv|libxml2|libjson-c|libnghttp2|libidn2|libunistring|liburcu|libjansson|libacl|libattr|libz\.so'; then
+            if ldd "$b" 2>/dev/null | grep -E 'libssl|libcrypto|libpopt|libxxhash|libzstd|liblz4|libreadline|libncurses|libtinfo|libuv|libxml2|libjson-c|libnghttp2|libidn2|libunistring|liburcu|libjansson|libacl|libattr|libcap|libpsx|libz\.so'; then
               echo "::error::$b 仍有动态链接的自编依赖库"
               exit 1
             fi
