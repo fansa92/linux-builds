@@ -480,6 +480,11 @@ jobs:
           cd ..
 
           echo "== dig (BIND $BIND_VERSION)"
+          # libuv 静态构建只装 libuv-static.pc，BIND 按 libuv 查
+          if [ -f "$prefix/lib/pkgconfig/libuv-static.pc" ] && [ ! -f "$prefix/lib/pkgconfig/libuv.pc" ]; then
+            cp "$prefix/lib/pkgconfig/libuv-static.pc" "$prefix/lib/pkgconfig/libuv.pc"
+          fi
+          ls "$prefix/lib/pkgconfig/"
           cd bind-src
           ./configure --prefix="$prefix/tools" \
             --disable-shared --enable-static --enable-developer \
