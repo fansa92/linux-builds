@@ -485,7 +485,7 @@ jobs:
           ./configure --prefix="$prefix/tools" \
             --enable-openssl --enable-openssl-base="$prefix" \
             --enable-readline --disable-libwrap \
-            LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfo -ldl -lpthread"
+            LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfow -ldl -lpthread"
           make -j"$jobs"
           cp socat ../nettools/socat
           cd ..
@@ -516,7 +516,7 @@ jobs:
           cd mtr-src
           ./bootstrap.sh
           ./configure --prefix="$prefix/tools" --without-gtk \
-            LIBS="-ljansson -lncursesw -ltinfo -lm"
+            LIBS="-ljansson -lncursesw -ltinfow -lm"
           make -j"$jobs"
           cp mtr ../nettools/mtr
           if [ -f mtr-packet ]; then cp mtr-packet ../nettools/mtr-packet; fi
@@ -582,7 +582,7 @@ jobs:
             ./configure --prefix=/ucrt64 $HOST \
               --enable-openssl --enable-openssl-base=/ucrt64 \
               --enable-readline --disable-libwrap \
-              LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfo -liconv $WINLIBS"
+              LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfow -liconv $WINLIBS"
             make -j"$jobs"
             cp socat.exe ../nettools/socat.exe
           }
@@ -640,7 +640,7 @@ jobs:
           ./bootstrap.sh
           ./configure --prefix=/ucrt64 \
             --build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32 \
-            --without-gtk LIBS="-ljansson -lncursesw -ltinfo -lws2_32 -liphlpapi"
+            --without-gtk LIBS="-ljansson -lncursesw -ltinfow -lws2_32 -liphlpapi"
           make -j"$(nproc)"
           cp mtr.exe ../nettools/mtr.exe
           ../nettools/mtr.exe --version
