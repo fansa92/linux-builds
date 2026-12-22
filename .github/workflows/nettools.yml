@@ -482,7 +482,7 @@ jobs:
           echo "== dig (BIND $BIND_VERSION)"
           cd bind-src
           ./configure --prefix="$prefix/tools" \
-            --disable-shared --enable-static \
+            --disable-shared --enable-static --enable-developer \
             --with-openssl="$prefix" --with-libxml2="$prefix" \
             --without-lmdb --without-libcap --disable-linux-caps \
             --without-jemalloc --without-cmocka --disable-dnstap \
@@ -583,7 +583,7 @@ jobs:
             build_liburcu
             cd ../bind-src
             ./configure --prefix=/ucrt64 $HOST \
-              --disable-shared --enable-static \
+              --disable-shared --enable-static --enable-developer \
               --with-openssl=/ucrt64 --with-libxml2=/ucrt64 \
               --without-lmdb --without-libcap --disable-linux-caps \
               --without-jemalloc --without-cmocka --disable-dnstap \
