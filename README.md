@@ -4,15 +4,15 @@
 
 | Workflow | 说明 |
 |---|---|
-| `nginx.yml` | nginx 静态版（Linux x86_64/aarch64，全库 latest，后量子 TLS） |
-| `wget.yml` | GNU Wget 静态版（Linux + Windows，全功能库） |
-| `wget2.yml` | GNU Wget2 静态版（Linux + Windows，HTTP/2） |
-| `clash.yml` | Clash-Client 未签名版（iOS/tvOS/macOS） |
-| `chromium.yml` | Chromium iOS |
-| `candytunnel.yml` | CandyTunnel |
-| `wireguardgo-build.yml` | wireguard-go |
-| `build-linux.yml` | Linux 内核 + 可启动 ISO |
-| `tower.yml` | Tower |
+| `nginx.yml` | nginx 静态版：Linux x86_64/aarch64，全库 latest 静态编入，OpenSSL 后量子 TLS + HTTP/3，带 acme/brotli/zstd 模块 |
+| `wget.yml` | GNU Wget 静态版：Linux x86_64/aarch64 + Windows x86_64，推荐+可选库全加（metalink/gpgme/libproxy 等），Windows 读系统证书库 |
+| `wget2.yml` | GNU Wget2 静态版：同上三端，HTTP/2 + brotli/zstd/bzip2/lzma 解压 |
+| `clash.yml` | ProjectClash/Clash-Client 未签名版：iOS/tvOS/macOS，内核用预置 SDK（优先 Clash Actions 产物，镜像 Release 回退） |
+| `chromium.yml` | Chromium iOS 137：macos runner 编译，产物发 Release |
+| `candytunnel.yml` | AmiRCandy/CandyTunnel（Rust）：Linux + macOS |
+| `wireguardgo-build.yml` | wireguard-go：Linux/macOS 的 amd64/arm64 |
+| `build-linux.yml` | Linux 内核 + BusyBox 打包可启动 ISO，内核版本与 config 类型可填 |
+| `tower.yml` | pengchujin/tower iOS 应用，未签名 |
 
 ## 用法
 
