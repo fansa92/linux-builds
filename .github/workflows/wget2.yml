@@ -462,7 +462,8 @@ jobs:
           PERL
           perl /tmp/patch_winstore.pl
           grep -n 'load_windows_root_store' libwget/ssl_openssl.c
-          export LIBS="-lcrypt32"
+          # winpthread 强制静态（否则链成 libwinpthread-1.dll）
+          export LIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lcrypt32"
           ./configure --prefix="$prefix/wget2" \
             --with-ssl=openssl --with-bzip2 --with-lzma \
             --disable-shared --enable-static --disable-doc \
