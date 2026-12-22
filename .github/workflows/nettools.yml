@@ -130,7 +130,7 @@ jobs:
           RSYNC_VERSION=$(curl -fsSL https://download.samba.org/pub/rsync/src/ \
             | grep -oE 'rsync-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
             | sed -E 's/^rsync-(.*)\.tar\.gz$/\1/')
-          SOCAT_VERSION=$(curl -fsSL https://www.dest-unreach.org/socat/download/ \
+          SOCAT_VERSION=$(curl -fsSL http://www.dest-unreach.org/socat/download/ \
             | grep -oE 'socat-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
             | sed -E 's/^socat-(.*)\.tar\.gz$/\1/')
           BIND_VERSION=$(curl -fsSL https://downloads.isc.org/isc/bind9/ \
@@ -150,7 +150,7 @@ jobs:
           dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; mkdir -p "$3"; tar xf "$1" -C "$3" --strip-components=1; }
           dl iperf.tar.gz "https://downloads.es.net/pub/iperf/iperf-${IPERF_VERSION}.tar.gz" iperf-src
           dl rsync.tar.gz "https://download.samba.org/pub/rsync/src/rsync-${RSYNC_VERSION}.tar.gz" rsync-src
-          dl socat.tar.gz "https://www.dest-unreach.org/socat/download/socat-${SOCAT_VERSION}.tar.gz" socat-src
+          dl socat.tar.gz "http://www.dest-unreach.org/socat/download/socat-${SOCAT_VERSION}.tar.gz" socat-src
           dl bind.tar.xz "https://downloads.isc.org/isc/bind9/${BIND_VERSION}/bind-${BIND_VERSION}.tar.xz" bind-src
           dl mtr.tar.gz "https://github.com/traviscross/mtr/archive/refs/tags/v${MTR_VERSION}.tar.gz" mtr-src
           ls -d *-src
@@ -171,7 +171,7 @@ jobs:
           RSYNC_VERSION=$(curl -fsSL https://download.samba.org/pub/rsync/src/ \
             | grep -oE 'rsync-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
             | sed -E 's/^rsync-(.*)\.tar\.gz$/\1/')
-          SOCAT_VERSION=$(curl -fsSL https://www.dest-unreach.org/socat/download/ \
+          SOCAT_VERSION=$(curl -fsSL http://www.dest-unreach.org/socat/download/ \
             | grep -oE 'socat-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
             | sed -E 's/^socat-(.*)\.tar\.gz$/\1/')
           BIND_VERSION=$(curl -fsSL https://downloads.isc.org/isc/bind9/ \
@@ -191,7 +191,7 @@ jobs:
           dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; mkdir -p "$3"; tar xf "$1" -C "$3" --strip-components=1 || echo "::warning::解压 $1 有警告，继续"; }
           dl iperf.tar.gz "https://downloads.es.net/pub/iperf/iperf-${IPERF_VERSION}.tar.gz" iperf-src
           dl rsync.tar.gz "https://download.samba.org/pub/rsync/src/rsync-${RSYNC_VERSION}.tar.gz" rsync-src
-          dl socat.tar.gz "https://www.dest-unreach.org/socat/download/socat-${SOCAT_VERSION}.tar.gz" socat-src
+          dl socat.tar.gz "http://www.dest-unreach.org/socat/download/socat-${SOCAT_VERSION}.tar.gz" socat-src
           dl bind.tar.xz "https://downloads.isc.org/isc/bind9/${BIND_VERSION}/bind-${BIND_VERSION}.tar.xz" bind-src
           dl mtr.tar.gz "https://github.com/traviscross/mtr/archive/refs/tags/v${MTR_VERSION}.tar.gz" mtr-src
           ls -d *-src
