@@ -467,6 +467,10 @@ jobs:
 
           echo "== socat $SOCAT_VERSION"
           cd socat-src
+          # OpenSSL 4 兼容：ASN1_STRING 不透明化（socat 1.8.1.3 直访成员）
+          sed -i -e 's|pName->d.iPAddress->data|ASN1_STRING_get0_data(pName->d.iPAddress)|' \
+                 -e 's|pName->d.iPAddress->length|ASN1_STRING_length(pName->d.iPAddress)|' \
+                 xio-openssl.c
           ./configure --prefix="$prefix/tools" \
             --enable-openssl --enable-openssl-base="$prefix" \
             --enable-readline --disable-libwrap \
@@ -551,6 +555,10 @@ jobs:
           }
           build_socat() {
             cd socat-src
+            # OpenSSL 4 兼容：ASN1_STRING 不透明化（socat 1.8.1.3 直访成员）
+            sed -i -e 's|pName->d.iPAddress->data|ASN1_STRING_get0_data(pName->d.iPAddress)|' \
+                   -e 's|pName->d.iPAddress->length|ASN1_STRING_length(pName->d.iPAddress)|' \
+                   xio-openssl.c
             ./configure --prefix=/ucrt64 $HOST \
               --enable-openssl --enable-openssl-base=/ucrt64 \
               --enable-readline --disable-libwrap \
