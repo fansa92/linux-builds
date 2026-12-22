@@ -383,7 +383,7 @@ jobs:
           mkdir trurl-src && tar xf trurl.tar.gz -C trurl-src --strip-components=1
           cc -O2 -DCURL_STATICLIB -I"$prefix/curl/include" \
             -o trurl-bin trurl-src/trurl.c \
-            "$("$prefix/curl/bin/curl-config" --static-libs)"
+            $("$prefix/curl/bin/curl-config" --static-libs)
           ./trurl-bin --version
 
       - name: Build trurl [windows]
