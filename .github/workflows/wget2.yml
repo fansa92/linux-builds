@@ -390,7 +390,7 @@ jobs:
           prefix="$PWD/static-libs"
           for l in ssl crypto z unistring idn2 psl pcre2-8 intl iconv \
                    gpg-error assuan nghttp2 brotlidec brotlicommon brotlienc \
-                   zstd bz2 lzma; do
+                   zstd bz2 lzma winpthread; do
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
           export CPPFLAGS="-I$prefix/include -I/ucrt64/include"
