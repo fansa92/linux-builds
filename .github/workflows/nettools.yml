@@ -500,11 +500,10 @@ jobs:
           ./configure --prefix="$prefix/tools" \
             --disable-shared --enable-static --enable-developer \
             --with-openssl="$prefix" --with-libxml2 \
-            --with-libidn2="$prefix" \
+            --with-libidn2=yes \
             --with-lmdb=no --with-jemalloc=no --with-cmocka=no \
             --with-gssapi=no --disable-geoip \
-            LIBIDN2_CFLAGS="-I$prefix/include" \
-            LIBIDN2_LIBS="-L$prefix/lib -lidn2 -lunistring" \
+            PKG_CONFIG="pkg-config --static" \
             LIBS="-lz -lm -ldl -lpthread" \
             || { echo "== bind config.log tail"; grep -B5 -A5 -iE 'undefined|cannot find|error' config.log | tail -80; exit 1; }
           make -j"$jobs"
