@@ -10,6 +10,8 @@ name: curl Release Build (static, latest libs)
 # libssh2/nghttp2/ngtcp2+nghttp3（HTTP/3）；不加 LDAP/GSSAPI/librtmp。
 # 编译缓存：actions/cache 缓存 static-libs prefix，key 含平台/架构与
 # versions.env+lib-rows.txt 哈希（全部依赖库实际版本号），无 restore-keys。
+# 附带 trurl（curl 项目 URL 工具）：构建时取 latest，链接本次静态 libcurl，
+# 产物并入同一 Release；trurl 版本不进 versions.env，不影响库缓存 key。
 
 on:
   workflow_dispatch:
@@ -357,6 +359,60 @@ jobs:
             -DCURL_CA_NATIVE=ON
           cmake --build curl-build -j "$(nproc)"
 
+      # ---------- trurl（链接本次静态 libcurl） ----------
+      - name: Build trurl [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          prefix="$PWD/static-libs"
+          cmake --install curl-build
+          ls "$prefix/curl/lib/libcurl.a" "$prefix/curl/bin/curl-config"
+          api=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/curl/trurl/releases/latest)
+          TRURL_VERSION=$(echo "$api" | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].removeprefix("trurl-"))')
+          echo "$TRURL_VERSION" > trurl-version.txt
+          url=$(echo "$api" | python3 -c 'import json,sys; a=[x["browser_download_url"] for x in json.load(sys.stdin)["assets"] if x["name"].endswith(".tar.gz")]; print(a[0] if a else "")')
+          if [ -z "$url" ]; then
+            url="https://github.com/curl/trurl/archive/refs/tags/trurl-${TRURL_VERSION}.tar.gz"
+          fi
+          echo "trurl $TRURL_VERSION <- $url"
+          curl -fsSL -o trurl.tar.gz "$url"
+          mkdir trurl-src && tar xf trurl.tar.gz -C trurl-src --strip-components=1
+          cc -O2 -DCURL_STATICLIB -I"$prefix/curl/include" \
+            -o trurl-bin trurl-src/trurl.c \
+            "$("$prefix/curl/bin/curl-config" --static-libs)"
+          ./trurl-bin --version
+
+      - name: Build trurl [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cmake --install curl-build
+          ls static-libs/curl/lib/libcurl.a static-libs/curl/bin/curl-config
+          api=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/curl/trurl/releases/latest)
+          TRURL_VERSION=$(echo "$api" | grep -oE '"tag_name": *"[^"]+"' | head -1 \
+            | sed -E 's/.*"trurl-([^"]+)"/\1/')
+          echo "$TRURL_VERSION" > trurl-version.txt
+          url=$(echo "$api" | grep -oE 'https://[^"]+\.tar\.gz' | head -1 || true)
+          if [ -z "$url" ]; then
+            url="https://github.com/curl/trurl/archive/refs/tags/trurl-${TRURL_VERSION}.tar.gz"
+          fi
+          echo "trurl $TRURL_VERSION <- $url"
+          curl -fsSL -o trurl.tar.gz "$url"
+          mkdir trurl-src && tar xf trurl.tar.gz -C trurl-src --strip-components=1
+          cc -O2 -DCURL_STATICLIB -I"$PWD/static-libs/curl/include" \
+            -o trurl-bin.exe trurl-src/trurl.c \
+            $(./static-libs/curl/bin/curl-config --static-libs) \
+            -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic
+          ./trurl-bin.exe --version
+
       - name: Verify and package [linux]
         if: matrix.os_name == 'linux'
         shell: bash
@@ -380,9 +436,23 @@ jobs:
           fi
           "./$out" -fsSL https://example.com/ | grep -qi 'example domain'
           echo "https 实测下载 OK"
+          tout="trurl-$(cat trurl-version.txt)-${{ matrix.arch }}-linux"
+          cp trurl-bin "$tout"
+          strip "$tout" || true
+          "./$tout" --version | tee trurl-version-out.txt
+          grep -q "$(cat trurl-version.txt)" trurl-version-out.txt
+          test "$("./$tout" https://example.com/path --get '{host}')" = "example.com"
+          echo "trurl URL 解析实测 OK"
+          ldd "$tout"
+          if ldd "$tout" | grep -vE 'linux-vdso|libc\.so|ld-linux'; then
+            echo '::error::trurl 仍有 libc 之外的动态依赖'
+            exit 1
+          fi
+          cp trurl-version.txt "trurl-version-${{ matrix.arch }}-linux.txt"
           cp lib-rows.txt "lib-rows-${{ matrix.arch }}-linux.md"
           sha256sum "$out" > "$out.sha256"
-          ls -la "$out"
+          sha256sum "$tout" > "$tout.sha256"
+          ls -la "$out" "$tout"
 
       - name: Verify and package [windows]
         if: matrix.os_name == 'windows'
@@ -407,9 +477,23 @@ jobs:
           fi
           "./$out" -fsSL https://example.com/ | grep -qi 'example domain'
           echo "https 裸跑实测下载 OK（CURL_CA_NATIVE 系统证书库）"
+          tout="trurl-$(cat trurl-version.txt)-${{ matrix.arch }}-windows.exe"
+          cp trurl-bin.exe "$tout"
+          strip "$tout" || true
+          "./$tout" --version | tee trurl-version-out.txt
+          grep -q "$(cat trurl-version.txt)" trurl-version-out.txt
+          test "$("./$tout" https://example.com/path --get '{host}')" = "example.com"
+          echo "trurl URL 解析实测 OK"
+          objdump -p "$tout" | grep 'DLL Name' | tee trurl-dlls.txt
+          if grep 'DLL Name' trurl-dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz'; then
+            echo '::error::trurl 仍有非系统 DLL 依赖'
+            exit 1
+          fi
+          cp trurl-version.txt "trurl-version-${{ matrix.arch }}-windows.txt"
           cp lib-rows.txt "lib-rows-${{ matrix.arch }}-windows.md"
           sha256sum "$out" > "$out.sha256"
-          ls -la "$out"
+          sha256sum "$tout" > "$tout.sha256"
+          ls -la "$out" "$tout"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -417,6 +501,9 @@ jobs:
           path: |
             curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
             curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
+            trurl-*-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
+            trurl-*-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
+            trurl-version-${{ matrix.arch }}-${{ matrix.os_name }}.txt
             lib-rows-${{ matrix.arch }}-${{ matrix.os_name }}.md
           if-no-files-found: error
 
@@ -435,8 +522,9 @@ jobs:
           cd dist
           cat *.sha256 > SHA256SUMS.txt
           ls -la
+          TRURL_VERSION=$(cat trurl-version-x86_64-linux.txt)
           {
-            echo "curl ${{ inputs.version }} 静态版。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库，单文件 exe 只依赖系统 DLL。支持 HTTP/2、HTTP/3（ngtcp2+nghttp3）、brotli/zstd、c-ares 异步 DNS、IDN、PSL、SCP/SFTP。"
+            echo "curl ${{ inputs.version }} 静态版，附带 trurl ${TRURL_VERSION}（URL 解析/改写工具，链接本次静态 libcurl）。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库，单文件 exe 只依赖系统 DLL。支持 HTTP/2、HTTP/3（ngtcp2+nghttp3）、brotli/zstd、c-ares 异步 DNS、IDN、PSL、SCP/SFTP。"
             echo
             echo "## 平台"
             echo "- Linux x86_64"
@@ -450,6 +538,7 @@ jobs:
             echo "| 库 | 版本 | 来源 | 适用平台 |"
             echo "|---|---|---|---|"
             echo "| curl | ${{ inputs.version }} | 源码编译 | 全部 |"
+            echo "| trurl | ${TRURL_VERSION} | 源码编译（链接本次静态 libcurl） | 全部 |"
             cat lib-rows-x86_64-linux.md
             cat lib-rows-x86_64-windows.md
           } > ../release-body.md
@@ -462,5 +551,7 @@ jobs:
           files: |
             dist/curl-*-linux
             dist/curl-*-windows.exe
+            dist/trurl-*-linux
+            dist/trurl-*-windows.exe
             dist/SHA256SUMS.txt
           body_path: release-body.md
