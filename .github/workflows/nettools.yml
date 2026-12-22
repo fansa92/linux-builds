@@ -503,7 +503,8 @@ jobs:
             --with-libidn2="$prefix" \
             --with-lmdb=no --with-jemalloc=no --with-cmocka=no \
             --with-gssapi=no --disable-geoip \
-            LIBS="-lidn2 -lunistring -lz -lm -ldl -lpthread"
+            LIBS="-lidn2 -lunistring -lz -lm -ldl -lpthread" \
+            || { echo "== bind config.log tail"; tail -60 config.log; exit 1; }
           make -j"$jobs"
           cp bin/dig/dig ../nettools/dig
           cd ..
