@@ -9,6 +9,7 @@
 | `wget2.yml` | GNU Wget2 静态版：同上三端，HTTP/2 + brotli/zstd/bzip2/lzma 解压 |
 | `curl.yml` | curl 静态版：同上三端，HTTP/2 + HTTP/3、brotli/zstd、c-ares、SCP/SFTP，Windows 读系统证书库；附带 trurl |
 | `aria2.yml` | aria2 静态版：同上三端，多源多连接/BT/Metalink/RPC，Windows 用 WinTLS 读系统证书库 |
+| `nettools.yml` | 网络工具箱压缩包：iperf3/rsync/socat/dig/mtr 静态版，仅 Linux x86_64/aarch64（官方不支持原生 Windows） |
 | `clash.yml` | ProjectClash/Clash-Client 未签名版：iOS/tvOS/macOS，内核用预置 SDK（优先 Clash Actions 产物，镜像 Release 回退） |
 | `chromium.yml` | Chromium iOS 137：macos runner 编译，产物发 Release |
 | `candytunnel.yml` | AmiRCandy/CandyTunnel（Rust）：Linux + macOS |

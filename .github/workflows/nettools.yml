@@ -1,12 +1,10 @@
 name: nettools Release Build (static, latest)
 
-# 网络工具箱：iperf3/rsync/socat/dig/mtr 逐个静态编译、按平台打包压缩包。
-# - Linux x86_64/aarch64：工具与依赖库构建时取 latest、源码静态编入
-#   （glibc 动态、依赖全静态）。
-# - Windows x86_64：MSYS2 ucrt64 预编译静态库 + 工具源码编译
-#   （MSYS2 无这 5 个工具的 mingw 包），单文件 exe 只依赖系统 DLL。
-#   mtr 在 Windows 功能受限，试编不过则 Windows 包不含 mtr 并在
-#   Release 说明标注，Linux 包保留。
+# 网络工具箱：iperf3/rsync/socat/dig/mtr 逐个静态编译、按架构打包压缩包。
+# 仅 Linux x86_64/aarch64：工具与依赖库构建时取 latest、源码静态编入
+# （glibc 动态、依赖全静态）。五工具官方均不支持原生 Windows
+# （iperf3/socat/mtr 官方明示，dig/rsync 同样无原生 Windows 支持，
+# Windows 需 WSL/Cygwin），故不发 Windows 包。
 # 依赖以各工具官方说明为准：iperf3(OpenSSL)、rsync(popt/zlib/xxhash/
 # zstd/lz4)、socat(OpenSSL/readline)、dig=BIND9(libuv/libxml2/json-c/
 # nghttp2/libidn2/OpenSSL)、mtr(ncurses, --without-gtk)。
@@ -28,14 +26,14 @@ on:
         type: boolean
         default: false
       platform:
-        description: '构建平台（调试 Windows 时选 windows 只跑 Windows job）'
+        description: '构建架构（调试时选单个架构只跑对应 job，all 才发 Release）'
         required: true
         type: choice
         default: all
         options:
           - all
-          - linux
-          - windows
+          - x86_64
+          - aarch64
 
 permissions:
   contents: write
@@ -66,7 +64,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platform == 'linux' && '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]' || inputs.platform == 'windows' && '[{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]' || '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"},{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]') }}
+        include: ${{ fromJSON(inputs.platform == 'x86_64' && '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"}]' || inputs.platform == 'aarch64' && '[{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]' || '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]') }}
     steps:
       - name: Install build deps (Linux)
         if: matrix.os_name == 'linux'
@@ -76,45 +74,6 @@ jobs:
             gettext python3 python3-ply xz-utils curl file autoconf automake libtool \
             flex bison zip autopoint
 
-      - name: Setup MSYS2 (Windows, prebuilt static libs)
-        if: matrix.os_name == 'windows'
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          update: false
-          cache: true
-          install: >-
-            base-devel
-            curl
-            xz
-            perl
-            python
-            zip
-            autoconf
-            automake
-            libtool
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-openssl
-            mingw-w64-ucrt-x86_64-zlib
-            mingw-w64-ucrt-x86_64-zstd
-            mingw-w64-ucrt-x86_64-lz4
-            mingw-w64-ucrt-x86_64-xxhash
-            mingw-w64-ucrt-x86_64-popt
-            mingw-w64-ucrt-x86_64-readline
-            mingw-w64-ucrt-x86_64-ncurses
-            mingw-w64-ucrt-x86_64-libuv
-            mingw-w64-ucrt-x86_64-json-c
-            mingw-w64-ucrt-x86_64-libxml2
-            mingw-w64-ucrt-x86_64-nghttp2
-            mingw-w64-ucrt-x86_64-libunistring
-            mingw-w64-ucrt-x86_64-libidn2
-            mingw-w64-ucrt-x86_64-libiconv
-            mingw-w64-ucrt-x86_64-jansson
-
-      # ---------- 取工具 latest 源码（两平台共用逻辑） ----------
       - name: Fetch tool sources (latest) [linux]
         if: matrix.os_name == 'linux'
         shell: bash
@@ -156,48 +115,6 @@ jobs:
           dl mtr.tar.gz "https://github.com/traviscross/mtr/archive/refs/tags/v${MTR_VERSION}.tar.gz" mtr-src
           ls -d *-src
 
-      - name: Fetch tool sources (latest) [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -eu
-          gh_latest() {
-            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-              "https://api.github.com/repos/$1/releases/latest" \
-              | grep -oE '"tag_name": *"[^"]+"' | head -1 | sed -E 's/.*"([^"]+)"/\1/'
-          }
-          IPERF_VERSION=$(gh_latest esnet/iperf)
-          RSYNC_VERSION=$(curl -fsSL https://download.samba.org/pub/rsync/src/ \
-            | grep -oE 'rsync-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
-            | sed -E 's/^rsync-(.*)\.tar\.gz$/\1/')
-          SOCAT_VERSION=$(curl -fsSL http://www.dest-unreach.org/socat/download/ \
-            | grep -oE 'socat-[0-9]+(\.[0-9]+)+\.tar\.gz' | sort -V | tail -1 \
-            | sed -E 's/^socat-(.*)\.tar\.gz$/\1/')
-          BIND_VERSION=$(curl -fsSL https://downloads.isc.org/isc/bind9/ \
-            | grep -oE '9\.[0-9]+\.[0-9]+' | sort -uV \
-            | awk -F. '$2 % 2 == 0' | tail -1)
-          MTR_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
-            'https://api.github.com/repos/traviscross/mtr/tags?per_page=1' \
-            | grep -oE '"name": *"v[^"]+"' | head -1 | sed -E 's/.*"v([^"]+)"/\1/')
-          {
-            echo "IPERF_VERSION=$IPERF_VERSION"
-            echo "RSYNC_VERSION=$RSYNC_VERSION"
-            echo "SOCAT_VERSION=$SOCAT_VERSION"
-            echo "BIND_VERSION=$BIND_VERSION"
-            echo "MTR_VERSION=$MTR_VERSION"
-          } > tool-versions.env
-          cat tool-versions.env
-          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; mkdir -p "$3"; tar xf "$1" -C "$3" --strip-components=1 || echo "::warning::解压 $1 有警告，继续"; }
-          dl iperf.tar.gz "https://downloads.es.net/pub/iperf/iperf-${IPERF_VERSION}.tar.gz" iperf-src
-          dl rsync.tar.gz "https://download.samba.org/pub/rsync/src/rsync-${RSYNC_VERSION}.tar.gz" rsync-src
-          dl socat.tar.gz "http://www.dest-unreach.org/socat/download/socat-${SOCAT_VERSION}.tar.gz" socat-src
-          dl bind.tar.xz "https://downloads.isc.org/isc/bind9/${BIND_VERSION}/bind-${BIND_VERSION}.tar.xz" bind-src
-          dl mtr.tar.gz "https://github.com/traviscross/mtr/archive/refs/tags/v${MTR_VERSION}.tar.gz" mtr-src
-          ls -d *-src
-
-      # ---------- Linux：依赖库全源码 ----------
       - name: Fetch library sources (latest) [linux]
         if: matrix.os_name == 'linux'
         shell: bash
@@ -386,62 +303,12 @@ jobs:
           cd ..
           ls "$prefix/lib"/*.a
 
-      # ---------- Windows：MSYS2 预编译库 ----------
-      - name: Library versions [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        run: |
-          set -eu
-          : > versions.env
-          : > lib-rows.txt
-          pkg_row() {
-            v=$(pacman -Q "mingw-w64-ucrt-x86_64-$2" | awk '{print $2}' | sed -E 's/-[0-9]+$//')
-            echo "| $1 | $v | MSYS2 预编译 | Windows |" >> lib-rows.txt
-            echo "$3=$v" >> versions.env
-          }
-          pkg_row OpenSSL openssl OPENSSL_VERSION
-          pkg_row zlib zlib ZLIB_VERSION
-          pkg_row zstd zstd ZSTD_VERSION
-          pkg_row lz4 lz4 LZ4_VERSION
-          pkg_row xxhash xxhash XXHASH_VERSION
-          pkg_row popt popt POPT_VERSION
-          pkg_row ncurses ncurses NCURSES_VERSION
-          pkg_row readline readline READLINE_VERSION
-          pkg_row libuv libuv LIBUV_VERSION
-          pkg_row json-c json-c JSONC_VERSION
-          pkg_row libxml2 libxml2 LIBXML2_VERSION
-          pkg_row nghttp2 nghttp2 NGHTTP2_VERSION
-          pkg_row libunistring libunistring LIBUNISTRING_VERSION
-          pkg_row libidn2 libidn2 LIBIDN2_VERSION
-          pkg_row libiconv libiconv LIBICONV_VERSION
-          pkg_row jansson jansson JANSSON_VERSION
-          cat lib-rows.txt
-          ls /ucrt64/lib/libssl.a /ucrt64/lib/libpopt.a /ucrt64/lib/libuv.a \
-             /ucrt64/lib/libxml2.a /ucrt64/lib/libjson-c.a
-
-      - name: Restore static-libs cache [windows]
-        if: matrix.os_name == 'windows'
-        id: cache-windows
-        uses: actions/cache/restore@v4
-        with:
-          path: static-libs
-          key: nettools-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
-
-      - name: Prepare static-libs placeholder [windows]
-        if: matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true'
-        shell: msys2 {0}
-        run: |
-          # Windows 全部用 MSYS2 预编译静态库，无源码库需缓存；
-          # 留占位文件使缓存口径与 Linux 一致（key 含全部库版本）
-          mkdir -p static-libs
-          cp versions.env static-libs/versions.env
-
       - name: Save static-libs cache
-        if: (matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true') || (matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true')
+        if: steps.cache-linux.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: static-libs
-          key: ${{ steps.cache-linux.outputs.cache-primary-key || steps.cache-windows.outputs.cache-primary-key }}
+          key: ${{ steps.cache-linux.outputs.cache-primary-key }}
 
       # ---------- 工具本体 Linux ----------
       - name: Build tools [linux]
@@ -523,129 +390,6 @@ jobs:
           cd ..
           ls -la nettools/
 
-      # ---------- 工具本体 Windows ----------
-      - name: Build tools [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        run: |
-          set -u
-          . ./tool-versions.env
-          mkdir -p nettools
-          jobs="$(nproc)"
-          # 删 .dll.a 强制静态链接预编译 .a
-          for l in ssl crypto z zstd lz4 xxhash popt readline ncursesw tinfow \
-                   uv json-c xml2 nghttp2 unistring idn2 iconv jansson winpthread; do
-            rm -f "/ucrt64/lib/lib$l.dll.a"
-          done
-          export CPPFLAGS="-I/ucrt64/include -I$PWD/static-libs/include"
-          export CFLAGS="-O2"
-          export LDFLAGS="-L/ucrt64/lib -L$PWD/static-libs/lib"
-          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:$PWD/static-libs/lib/pkgconfig"
-          HOST="--build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32"
-          WINLIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32 -luser32 -lgdi32 -lshell32"
-          : > windows-tool-status.txt
-          # 逐个试编、收集结果：官方均未支持原生 Windows（iperf3 官方平台
-          # Ubuntu/FreeBSD/macOS，socat/mtr 官方为 Cygwin/WSL，BIND 为
-          # Unix/Linux），失败的工具在汇总里列明，不悄悄丢弃。
-          attempt() {
-            name=$1; shift
-            echo "== $name"
-            if ( set -e; "$@" ); then
-              echo "$name OK" >> windows-tool-status.txt
-            else
-              echo "::warning::$name Windows 试编失败"
-              echo "$name FAIL" >> windows-tool-status.txt
-            fi
-          }
-          build_iperf3() {
-            cd iperf-src
-            ./configure --prefix=/ucrt64 $HOST --disable-shared --enable-static \
-              --with-openssl=/ucrt64 --without-sctp LIBS="$WINLIBS"
-            make -j"$jobs"
-            cp src/iperf3.exe ../nettools/iperf3.exe
-          }
-          build_rsync() {
-            cd rsync-src
-            ./configure --prefix=/ucrt64 $HOST \
-              --disable-acl-support --disable-xattr-support \
-              --with-included-popt=no --with-included-zlib=no \
-              LIBS="-lidn2 -lunistring -liconv $WINLIBS"
-            make -j"$jobs"
-            cp rsync.exe ../nettools/rsync.exe
-          }
-          build_socat() {
-            cd socat-src
-            # OpenSSL 4 兼容：ASN1_STRING 不透明化（socat 1.8.1.3 直访成员）
-            sed -i -e 's|pName->d.iPAddress->data|ASN1_STRING_get0_data(pName->d.iPAddress)|' \
-                   -e 's|pName->d.iPAddress->length|ASN1_STRING_length(pName->d.iPAddress)|' \
-                   xio-openssl.c
-            ./configure --prefix=/ucrt64 $HOST \
-              --enable-openssl --enable-openssl-base=/ucrt64 \
-              --enable-readline --disable-libwrap \
-              LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfow -liconv $WINLIBS"
-            make -j"$jobs"
-            cp socat.exe ../nettools/socat.exe
-          }
-          build_liburcu() {
-            # BIND 官方必需库 liburcu，MSYS2 无 mingw 包，源码静态编
-            v=$(curl -fsSL https://lttng.org/files/urcu/ \
-              | grep -oE 'userspace-rcu-[0-9]+(\.[0-9]+)+\.tar\.bz2' | sort -V | tail -1 \
-              | sed -E 's/^userspace-rcu-(.*)\.tar\.bz2$/\1/')
-            echo "liburcu $v (源码编译) Windows" >> windows-liburcu.txt
-            curl -fsSL -o liburcu.tar.bz2 "https://lttng.org/files/urcu/userspace-rcu-${v}.tar.bz2"
-            mkdir -p liburcu-src && tar xf liburcu.tar.bz2 -C liburcu-src --strip-components=1
-            cd liburcu-src
-            ./configure --prefix="$OLDPWD/static-libs" $HOST \
-              --disable-shared --enable-static
-            make -j"$jobs" && make install
-          }
-          build_dig() {
-            build_liburcu
-            cd ../bind-src
-            ./configure --prefix=/ucrt64 $HOST \
-              --disable-shared --enable-static --enable-developer \
-              --with-openssl=/ucrt64 --with-libxml2 \
-              --with-libidn2=/ucrt64 \
-              --with-lmdb=no --with-jemalloc=no --with-cmocka=no \
-              --with-gssapi=no --disable-geoip \
-              LIBS="-lz -lws2_32 -liphlpapi -ldnsapi -lcrypt32 -lwinpthread"
-            make -j"$jobs"
-            cp bin/dig/dig.exe ../nettools/dig.exe
-          }
-          attempt iperf3 build_iperf3
-          attempt rsync build_rsync
-          attempt socat build_socat
-          attempt dig build_dig
-          echo "== Windows 工具试编汇总"
-          cat windows-tool-status.txt
-          ls -la nettools/
-          if grep -q FAIL windows-tool-status.txt; then
-            echo "::error::有工具 Windows 试编失败，见汇总"
-            exit 1
-          fi
-
-      - name: Build mtr [windows] (best effort)
-        if: matrix.os_name == 'windows'
-        id: mtr-windows
-        continue-on-error: true
-        shell: msys2 {0}
-        run: |
-          set -eu
-          . ./tool-versions.env
-          export CPPFLAGS="-I/ucrt64/include"
-          export CFLAGS="-O2"
-          export LDFLAGS="-L/ucrt64/lib"
-          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
-          cd mtr-src
-          ./bootstrap.sh
-          ./configure --prefix=/ucrt64 \
-            --build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32 \
-            --without-gtk LIBS="-ljansson -lncursesw -ltinfow -lws2_32 -liphlpapi"
-          make -j"$(nproc)"
-          cp mtr.exe ../nettools/mtr.exe
-          ../nettools/mtr.exe --version
-
-      # ---------- 断言与打包 ----------
       - name: Verify and package [linux]
         if: matrix.os_name == 'linux'
         shell: bash
@@ -719,81 +463,6 @@ jobs:
           cp tool-versions.env "tool-versions-${{ matrix.arch }}-linux.env"
           echo yes > "mtr-${{ matrix.arch }}-linux.txt"
 
-      - name: Verify and package [windows]
-        if: matrix.os_name == 'windows'
-        shell: msys2 {0}
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: |
-          set -eu
-          . ./tool-versions.env
-          cd nettools
-          for b in *.exe; do strip "$b" || true; done
-          ./iperf3.exe --version | head -1
-          ./iperf3.exe --version | grep -q "iperf 3"
-          ./rsync.exe --version | head -1
-          ./rsync.exe --version | grep -q "rsync.*version $RSYNC_VERSION"
-          ./rsync.exe --version | grep -qi 'xxh'
-          ./rsync.exe --version | grep -qi 'zstd'
-          ./rsync.exe --version | grep -qi 'lz4' 
-          ./socat.exe -V | head -2
-          ./socat.exe -V | grep -qi "socat version $SOCAT_VERSION"
-          ./dig.exe -v
-          ./dig.exe -v 2>&1 | grep -q "DiG $BIND_VERSION"
-          if [ -f mtr.exe ]; then
-            ./mtr.exe --version
-            echo yes > ../mtr-x86_64-windows.txt
-          else
-            echo "::warning::Windows 包不含 mtr（试编未过）"
-            echo no > ../mtr-x86_64-windows.txt
-          fi
-          for b in *.exe; do
-            echo "-- objdump $b"
-            objdump -p "$b" | grep 'DLL Name' | tee dlls.txt
-            if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz'; then
-              echo "::error::$b 仍有非系统 DLL 依赖"
-              exit 1
-            fi
-          done
-          # iperf3 回环测速
-          ./iperf3.exe -s -p 15201 -1 >/dev/null 2>&1 &
-          sleep 2
-          ./iperf3.exe -c 127.0.0.1 -p 15201 -t 2 | grep -E 'sender|receiver'
-          echo "iperf3 回环 OK"
-          # rsync 本地同步
-          mkdir -p /tmp/rsync-src /tmp/rsync-dst
-          echo hello-nettools > /tmp/rsync-src/a.txt
-          ./rsync.exe -a /tmp/rsync-src/ /tmp/rsync-dst/
-          grep -q hello-nettools /tmp/rsync-dst/a.txt
-          echo "rsync 本地同步 OK"
-          # dig 查询（网络受限时只验版本）
-          if ./dig.exe +short +time=5 +tries=1 example.com @1.1.1.1 | grep -qE '^[0-9.]+$'; then
-            echo "dig 查询 OK"
-          else
-            echo "::warning::dig 查询未通（网络受限），已验版本"
-          fi
-          ./socat.exe -V | grep -qi openssl
-          echo "socat OpenSSL 特性 OK"
-          {
-            echo "nettools $VERSION (Windows x86_64)"
-            echo "iperf3 $IPERF_VERSION"
-            echo "rsync $RSYNC_VERSION"
-            echo "socat $SOCAT_VERSION"
-            echo "dig (BIND) $BIND_VERSION"
-            if [ -f mtr.exe ]; then echo "mtr $MTR_VERSION"; else echo "mtr 未包含（Windows 试编未过）"; fi
-            echo
-            echo "依赖库版本："
-            sed 's/|//g' ../lib-rows.txt
-          } > README.txt
-          cd ..
-          archive="nettools-${VERSION}-x86_64-windows.zip"
-          zip -r "$archive" nettools
-          sha256sum "$archive" > "$archive.sha256"
-          unzip -l "$archive" || zip -sf "$archive"
-          ls -la "$archive"
-          cp lib-rows.txt "lib-rows-x86_64-windows.md"
-          cp tool-versions.env "tool-versions-x86_64-windows.env"
-
       - uses: actions/upload-artifact@v4
         with:
           name: nettools-${{ needs.prepare.outputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
@@ -823,36 +492,25 @@ jobs:
           cat *.sha256 > SHA256SUMS.txt
           ls -la
           . ./tool-versions-x86_64-linux.env
-          MTR_WIN=$(cat mtr-x86_64-windows.txt)
           {
-            echo "nettools ${VERSION} 网络工具箱：iperf3、rsync、socat、dig（BIND）、mtr 静态版，按平台打包压缩包，解压即用。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库 + 工具源码编译，单文件 exe 只依赖系统 DLL。"
+            echo "nettools ${VERSION} 网络工具箱：iperf3、rsync、socat、dig（BIND）、mtr 静态版，按架构打包压缩包，解压即用。Linux 全源码 latest 静态编入（glibc 动态）。"
             echo
             echo "## 平台"
             echo "- Linux x86_64：nettools-${VERSION}-x86_64-linux.tar.gz"
             echo "- Linux aarch64：nettools-${VERSION}-aarch64-linux.tar.gz"
-            echo "- Windows x86_64：nettools-${VERSION}-x86_64-windows.zip"
             echo
-            if [ "$MTR_WIN" = "yes" ]; then
-              echo "Windows 包包含 mtr。"
-            else
-              echo "注意：mtr 在 Windows 上试编未过，Windows 包不含 mtr，Linux 包包含 mtr（及 mtr-packet 辅助程序）。"
-            fi
+            echo "仅 Linux：五工具官方均不支持原生 Windows（iperf3/socat/mtr 官方明示，dig/rsync 同样无原生 Windows 支持），Windows 需 WSL/Cygwin。Linux 包包含 mtr 及 mtr-packet 辅助程序。"
             echo
             echo "## 工具与库版本（构建时实际版本）"
             echo
             echo "| 工具/库 | 版本 | 来源 | 适用平台 |"
             echo "|---|---|---|---|"
-            echo "| iperf3 | ${IPERF_VERSION} | 源码编译 | 全部 |"
-            echo "| rsync | ${RSYNC_VERSION} | 源码编译 | 全部 |"
-            echo "| socat | ${SOCAT_VERSION} | 源码编译 | 全部 |"
-            echo "| dig (BIND) | ${BIND_VERSION} | 源码编译 | 全部 |"
-            if [ "$MTR_WIN" = "yes" ]; then
-              echo "| mtr | ${MTR_VERSION} | 源码编译 | 全部 |"
-            else
-              echo "| mtr | ${MTR_VERSION} | 源码编译 | Linux |"
-            fi
+            echo "| iperf3 | ${IPERF_VERSION} | 源码编译 | Linux |"
+            echo "| rsync | ${RSYNC_VERSION} | 源码编译 | Linux |"
+            echo "| socat | ${SOCAT_VERSION} | 源码编译 | Linux |"
+            echo "| dig (BIND) | ${BIND_VERSION} | 源码编译 | Linux |"
+            echo "| mtr | ${MTR_VERSION} | 源码编译 | Linux |"
             cat lib-rows-x86_64-linux.md
-            cat lib-rows-x86_64-windows.md
           } > ../release-body.md
           cat ../release-body.md
       - uses: softprops/action-gh-release@v2
@@ -862,6 +520,5 @@ jobs:
           prerelease: ${{ inputs.prerelease }}
           files: |
             dist/nettools-*-linux.tar.gz
-            dist/nettools-*-windows.zip
             dist/SHA256SUMS.txt
           body_path: release-body.md
