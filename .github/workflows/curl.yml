@@ -330,6 +330,7 @@ jobs:
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
           export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          UCRT=$(cygpath -m /ucrt64)
           cmake -S curl-src -B curl-build -G Ninja \
             -DCMAKE_INSTALL_PREFIX="$PWD/static-libs/curl" \
             -DCMAKE_BUILD_TYPE=Release \
