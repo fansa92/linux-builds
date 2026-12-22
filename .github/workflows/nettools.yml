@@ -506,7 +506,9 @@ jobs:
             PKG_CONFIG="pkg-config --static" \
             LIBS="-lz -lm -ldl -lpthread" \
             || { echo "== bind config.log tail"; grep -B5 -A5 -iE 'undefined|cannot find|error' config.log | tail -80; exit 1; }
-          make -j"$jobs"
+          # 只编 lib + dig（全量 make 会编 tests 的共享 sample.la，静态下失败）
+          make -j"$jobs" -C lib
+          make -j"$jobs" -C bin/dig
           cp bin/dig/dig ../nettools/dig
           cd ..
 
