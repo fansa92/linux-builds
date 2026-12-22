@@ -488,7 +488,7 @@ jobs:
           cd bind-src
           ./configure --prefix="$prefix/tools" \
             --disable-shared --enable-static --enable-developer \
-            --with-openssl="$prefix" --with-libxml2="$prefix" \
+            --with-openssl="$prefix" --with-libxml2 \
             --without-lmdb --without-libcap --disable-linux-caps \
             --without-jemalloc --without-cmocka --disable-dnstap \
             --without-gssapi --disable-geoip \
@@ -589,7 +589,7 @@ jobs:
             cd ../bind-src
             ./configure --prefix=/ucrt64 $HOST \
               --disable-shared --enable-static --enable-developer \
-              --with-openssl=/ucrt64 --with-libxml2=/ucrt64 \
+              --with-openssl=/ucrt64 --with-libxml2 \
               --without-lmdb --without-libcap --disable-linux-caps \
               --without-jemalloc --without-cmocka --disable-dnstap \
               --without-gssapi --disable-geoip \
