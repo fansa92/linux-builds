@@ -219,7 +219,7 @@ jobs:
           ZSTD_VERSION=$(gh_latest facebook/zstd | sed 's/^v//')
           LZ4_VERSION=$(gh_latest lz4/lz4 | sed 's/^v//')
           XXHASH_VERSION=$(gh_latest Cyan4973/xxHash | sed 's/^v//')
-          POPT_VERSION=$(gh_latest rpm-software-management/popt | sed 's/^popt-//')
+          POPT_VERSION=$(gh_latest rpm-software-management/popt | sed -E 's/^popt-//; s/-release$//')
           LIBUV_VERSION=$(gh_latest libuv/libuv | sed 's/^v//')
           JSONC_VERSION=$(gh_latest json-c/json-c | sed 's/^json-c-//')
           NGHTTP2_VERSION=$(gh_latest nghttp2/nghttp2 | sed 's/^v//')
@@ -255,7 +255,8 @@ jobs:
           dl zstd.tar.gz "https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz" zstd-src
           dl lz4.tar.gz "https://github.com/lz4/lz4/releases/download/v${LZ4_VERSION}/lz4-${LZ4_VERSION}.tar.gz" lz4-src
           dl xxhash.tar.gz "https://github.com/Cyan4973/xxHash/archive/refs/tags/v${XXHASH_VERSION}.tar.gz" xxhash-src
-          dl popt.tar.gz "https://github.com/rpm-software-management/popt/archive/refs/tags/popt-${POPT_VERSION}.tar.gz" popt-src
+          curl -fsSL -o popt.tar.gz "https://github.com/rpm-software-management/popt/archive/refs/tags/popt-${POPT_VERSION}-release.tar.gz" || curl -fsSL -o popt.tar.gz "https://github.com/rpm-software-management/popt/archive/refs/tags/popt-${POPT_VERSION}.tar.gz"
+          mkdir -p popt-src && tar xf popt.tar.gz -C popt-src --strip-components=1
           dl ncurses.tar.gz "https://ftp.gnu.org/gnu/ncurses/ncurses-${NCURSES_VERSION}.tar.gz" ncurses-src
           dl readline.tar.gz "https://ftp.gnu.org/gnu/readline/readline-${READLINE_VERSION}.tar.gz" readline-src
           dl libuv.tar.gz "https://github.com/libuv/libuv/archive/refs/tags/v${LIBUV_VERSION}.tar.gz" libuv-src
@@ -319,7 +320,7 @@ jobs:
             -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF
           build_cmake lz4 lz4-src/build/cmake -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_STATIC_LIBS=ON -DLZ4_BUILD_CLI=OFF -DLZ4_BUILD_LEGACY_LZ4C=OFF
-          build_cmake xxhash xxhash-src/cmake_unofficial -DBUILD_SHARED_LIBS=OFF \
+          build_cmake xxhash xxhash-src/build/cmake -DBUILD_SHARED_LIBS=OFF \
             -DXXHASH_BUILD_XXHSUM=OFF
           echo "== popt $POPT_VERSION"
           cd popt-src && autoreconf -fi && cd ..
@@ -491,12 +492,13 @@ jobs:
           export LDFLAGS="-L/ucrt64/lib"
           export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
           HOST="--build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32"
-          WINLIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -liphlpapi -lcrypt32"
+          WINLIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32 -luser32 -lgdi32 -lshell32"
 
           echo "== iperf3 $IPERF_VERSION"
           cd iperf-src
           ./configure --prefix=/ucrt64 $HOST --disable-shared --enable-static \
-            --with-openssl=/ucrt64 --without-sctp LIBS="$WINLIBS"
+            --with-openssl=/ucrt64 --without-sctp LIBS="$WINLIBS" \
+            || { echo "== iperf config.log tail"; tail -80 config.log; exit 1; }
           make -j"$jobs"
           cp src/iperf3.exe ../nettools/iperf3.exe
           cd ..
