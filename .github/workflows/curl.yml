@@ -86,6 +86,7 @@ jobs:
             mingw-w64-ucrt-x86_64-nghttp2
             mingw-w64-ucrt-x86_64-nghttp3
             mingw-w64-ucrt-x86_64-ngtcp2
+            mingw-w64-ucrt-x86_64-libiconv
 
       # ---------- Linux：全源码 ----------
       - name: Fetch sources (latest) [linux]
@@ -258,6 +259,7 @@ jobs:
           pkg_row nghttp2 nghttp2 NGHTTP2_VERSION
           pkg_row nghttp3 nghttp3 NGHTTP3_VERSION
           pkg_row ngtcp2 ngtcp2 NGTCP2_VERSION
+          pkg_row libiconv libiconv LIBICONV_VERSION
           cat lib-rows.txt
           ls /ucrt64/lib/libssl.a /ucrt64/lib/libngtcp2.a \
              /ucrt64/lib/libngtcp2_crypto_ossl.a /ucrt64/lib/libnghttp3.a \
@@ -326,7 +328,7 @@ jobs:
           # 删 .dll.a 强制静态链接预编译 .a
           for l in ssl crypto z brotlidec brotlicommon brotlienc zstd cares \
                    unistring idn2 psl ssh2 nghttp2 nghttp3 ngtcp2 \
-                   ngtcp2_crypto_ossl winpthread; do
+                   ngtcp2_crypto_ossl winpthread iconv; do
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
           export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
@@ -344,9 +346,9 @@ jobs:
             -DCURL_BROTLI=ON -DCURL_ZSTD=ON -DENABLE_ARES=ON \
             -DCARES_USE_STATIC_LIBS=ON \
             -DUSE_LIBIDN2=ON -DLIBIDN2_INCLUDE_DIR="$UCRT/include" \
-            -DLIBIDN2_LIBRARY="$UCRT/lib/libidn2.a;$UCRT/lib/libunistring.a" \
+            -DLIBIDN2_LIBRARY="$UCRT/lib/libidn2.a;$UCRT/lib/libunistring.a;$UCRT/lib/libiconv.a" \
             -DCURL_USE_LIBPSL=ON -DLIBPSL_INCLUDE_DIR="$UCRT/include" \
-            -DLIBPSL_LIBRARY="$UCRT/lib/libpsl.a;$UCRT/lib/libunistring.a" \
+            -DLIBPSL_LIBRARY="$UCRT/lib/libpsl.a;$UCRT/lib/libunistring.a;$UCRT/lib/libiconv.a" \
             -DCURL_USE_LIBSSH2=ON -DLIBSSH2_USE_STATIC_LIBS=ON \
             -DUSE_NGHTTP2=ON -DNGHTTP2_USE_STATIC_LIBS=ON -DUSE_NGTCP2=ON \
             -DNGHTTP3_USE_STATIC_LIBS=ON -DNGTCP2_USE_STATIC_LIBS=ON \
