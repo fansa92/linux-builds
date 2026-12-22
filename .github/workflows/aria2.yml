@@ -287,6 +287,14 @@ jobs:
           # 缓存的 prefix 可能只有 libuv-static.pc（aria2 查 libuv.pc）
           cp -n "$prefix/lib/pkgconfig/libuv-static.pc" "$prefix/lib/pkgconfig/libuv.pc" 2>/dev/null || true
           cd aria2-src
+          # OpenSSL 4 兼容：ASN1_STRING 不透明化 + X509 const 化
+          sed -i \
+            -e 's/altName->d\.iPAddress->data/ASN1_STRING_get0_data(altName->d.iPAddress)/' \
+            -e 's/altName->d\.iPAddress->length/ASN1_STRING_length(altName->d.iPAddress)/' \
+            -e 's/X509_NAME\* subjectName = X509_get_subject_name/const X509_NAME* subjectName = X509_get_subject_name/' \
+            -e 's/X509_NAME_ENTRY\* entry = X509_NAME_get_entry/const X509_NAME_ENTRY* entry = X509_NAME_get_entry/' \
+            src/LibsslTLSSession.cc
+          grep -n 'ASN1_STRING_get0_data(altName->d.iPAddress)\|const X509_NAME' src/LibsslTLSSession.cc
           ./configure --prefix="$prefix/aria2" \
             --disable-shared --enable-static \
             --without-gnutls --without-libnettle --without-libgmp \
@@ -304,7 +312,8 @@ jobs:
           for l in xml2 sqlite3 cares ssh2 z intl iconv uv winpthread; do
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
-          find /ucrt64 -name 'libwinpthread.dll.a' -delete
+          find /ucrt64 -iname '*pthread*' | head -20
+          find /ucrt64 -iname '*pthread*.dll.a' -delete
           ls /ucrt64/lib/libwinpthread.a
           export CPPFLAGS="-I/ucrt64/include -DLIBXML_STATIC"
           export CFLAGS="-O2"
