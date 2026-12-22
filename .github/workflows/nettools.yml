@@ -74,7 +74,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y build-essential perl pkg-config cmake ninja-build \
             gettext python3 python3-ply xz-utils curl file autoconf automake libtool \
-            flex bison zip
+            flex bison zip autopoint
 
       - name: Setup MSYS2 (Windows, prebuilt static libs)
         if: matrix.os_name == 'windows'
@@ -112,6 +112,7 @@ jobs:
             mingw-w64-ucrt-x86_64-libunistring
             mingw-w64-ucrt-x86_64-libidn2
             mingw-w64-ucrt-x86_64-libiconv
+            mingw-w64-ucrt-x86_64-jansson
 
       # ---------- 取工具 latest 源码（两平台共用逻辑） ----------
       - name: Fetch tool sources (latest) [linux]
@@ -227,10 +228,20 @@ jobs:
           READLINE_VERSION=$(gnu_latest readline readline)
           LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
           LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
+          LIBURCU_VERSION=$(curl -fsSL https://lttng.org/files/urcu/ \
+            | grep -oE 'userspace-rcu-[0-9]+(\.[0-9]+)+\.tar\.bz2' | sort -V | tail -1 \
+            | sed -E 's/^userspace-rcu-(.*)\.tar\.bz2$/\1/')
+          JANSSON_VERSION=$(gh_latest akheron/jansson | sed 's/^v//')
+          ACL_VERSION=$(curl -fsSL https://download.savannah.gnu.org/releases/acl/ \
+            | grep -oE 'acl-[0-9]+(\.[0-9]+)+\.tar\.xz' | sort -V | tail -1 \
+            | sed -E 's/^acl-(.*)\.tar\.xz$/\1/')
+          ATTR_VERSION=$(curl -fsSL https://download.savannah.gnu.org/releases/attr/ \
+            | grep -oE 'attr-[0-9]+(\.[0-9]+)+\.tar\.xz' | sort -V | tail -1 \
+            | sed -E 's/^attr-(.*)\.tar\.xz$/\1/')
           LIBXML2_VERSION=$(curl -fsSL 'https://gitlab.gnome.org/api/v4/projects/GNOME%2Flibxml2/repository/tags?per_page=100' \
             | python3 -c 'import json,sys,re; ts=[t["name"].lstrip("v") for t in json.load(sys.stdin) if re.fullmatch(r"v[0-9]+(\.[0-9]+)+", t["name"])]; print(sorted(ts, key=lambda s:[int(x) for x in s.split(".")])[-1])')
           for v in OPENSSL ZLIB ZSTD LZ4 XXHASH POPT LIBUV JSONC NGHTTP2 \
-                   NCURSES READLINE LIBUNISTRING LIBIDN2 LIBXML2; do
+                   NCURSES READLINE LIBUNISTRING LIBIDN2 LIBXML2 LIBURCU JANSSON ACL ATTR; do
             eval "echo ${v}_VERSION=\$${v}_VERSION" >> versions.env
           done
           row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
@@ -249,6 +260,10 @@ jobs:
           row nghttp2 "$NGHTTP2_VERSION"
           row libunistring "$LIBUNISTRING_VERSION"
           row libidn2 "$LIBIDN2_VERSION"
+          row liburcu "$LIBURCU_VERSION"
+          row jansson "$JANSSON_VERSION"
+          row acl "$ACL_VERSION"
+          row attr "$ATTR_VERSION"
           dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; mkdir -p "$3"; tar xf "$1" -C "$3" --strip-components=1; }
           dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz" openssl-src
           dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz" zlib-src
@@ -266,6 +281,10 @@ jobs:
           dl nghttp2.tar.gz "https://github.com/nghttp2/nghttp2/releases/download/v${NGHTTP2_VERSION}/nghttp2-${NGHTTP2_VERSION}.tar.gz" nghttp2-src
           dl libunistring.tar.gz "https://ftp.gnu.org/gnu/libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.gz" libunistring-src
           dl libidn2.tar.gz "https://ftp.gnu.org/gnu/libidn/libidn2-${LIBIDN2_VERSION}.tar.gz" libidn2-src
+          dl liburcu.tar.bz2 "https://lttng.org/files/urcu/userspace-rcu-${LIBURCU_VERSION}.tar.bz2" liburcu-src
+          dl jansson.tar.gz "https://github.com/akheron/jansson/archive/refs/tags/v${JANSSON_VERSION}.tar.gz" jansson-src
+          dl acl.tar.xz "https://download.savannah.gnu.org/releases/acl/acl-${ACL_VERSION}.tar.xz" acl-src
+          dl attr.tar.xz "https://download.savannah.gnu.org/releases/attr/attr-${ATTR_VERSION}.tar.xz" attr-src
           cat lib-rows.txt
 
       - name: Restore static-libs cache [linux]
@@ -349,6 +368,11 @@ jobs:
           build_autotools nghttp2-src --enable-lib-only --disable-python-bindings
           build_autotools libunistring-src --disable-rpath
           build_autotools libidn2-src --disable-doc --disable-rpath
+          build_autotools liburcu-src --disable-rpath
+          build_cmake jansson jansson-src -DBUILD_SHARED_LIBS=OFF \
+            -DJANSSON_BUILD_DOCS=OFF -DJANSSON_EXAMPLES=OFF -DJANSSON_WITHOUT_TESTS=ON
+          build_autotools attr-src --disable-nls --disable-rpath
+          build_autotools acl-src --disable-nls --disable-rpath
           ls "$prefix/lib"/*.a
 
       # ---------- Windows：MSYS2 预编译库 ----------
@@ -379,6 +403,7 @@ jobs:
           pkg_row libunistring libunistring LIBUNISTRING_VERSION
           pkg_row libidn2 libidn2 LIBIDN2_VERSION
           pkg_row libiconv libiconv LIBICONV_VERSION
+          pkg_row jansson jansson JANSSON_VERSION
           cat lib-rows.txt
           ls /ucrt64/lib/libssl.a /ucrt64/lib/libpopt.a /ucrt64/lib/libuv.a \
              /ucrt64/lib/libxml2.a /ucrt64/lib/libjson-c.a
@@ -434,7 +459,6 @@ jobs:
           echo "== rsync $RSYNC_VERSION"
           cd rsync-src
           ./configure --prefix="$prefix/tools" \
-            --disable-acl-support --disable-xattr-support \
             --with-included-popt=no --with-included-zlib=no
           make -j"$jobs"
           cp rsync ../nettools/rsync
@@ -443,7 +467,8 @@ jobs:
           echo "== socat $SOCAT_VERSION"
           cd socat-src
           ./configure --prefix="$prefix/tools" \
-            --enable-openssl --enable-readline --disable-libwrap \
+            --enable-openssl --enable-openssl-base="$prefix" \
+            --enable-readline --disable-libwrap \
             LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfo -ldl -lpthread"
           make -j"$jobs"
           cp socat ../nettools/socat
@@ -453,7 +478,7 @@ jobs:
           cd bind-src
           ./configure --prefix="$prefix/tools" \
             --disable-shared --enable-static \
-            --with-openssl="$prefix" \
+            --with-openssl="$prefix" --with-libxml2="$prefix" \
             --without-lmdb --without-libcap --disable-linux-caps \
             --without-jemalloc --without-cmocka --disable-dnstap \
             --without-gssapi --disable-geoip \
@@ -466,7 +491,7 @@ jobs:
           cd mtr-src
           ./bootstrap.sh
           ./configure --prefix="$prefix/tools" --without-gtk \
-            LIBS="-lncursesw -ltinfo -lm"
+            LIBS="-ljansson -lncursesw -ltinfo -lm"
           make -j"$jobs"
           cp mtr ../nettools/mtr
           if [ -f mtr-packet ]; then cp mtr-packet ../nettools/mtr-packet; fi
@@ -478,63 +503,97 @@ jobs:
         if: matrix.os_name == 'windows'
         shell: msys2 {0}
         run: |
-          set -eu
+          set -u
           . ./tool-versions.env
           mkdir -p nettools
           jobs="$(nproc)"
           # 删 .dll.a 强制静态链接预编译 .a
           for l in ssl crypto z zstd lz4 xxhash popt readline ncursesw tinfow \
-                   uv json-c xml2 nghttp2 unistring idn2 iconv winpthread; do
+                   uv json-c xml2 nghttp2 unistring idn2 iconv jansson winpthread; do
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
-          export CPPFLAGS="-I/ucrt64/include"
+          export CPPFLAGS="-I/ucrt64/include -I$PWD/static-libs/include"
           export CFLAGS="-O2"
-          export LDFLAGS="-L/ucrt64/lib"
-          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          export LDFLAGS="-L/ucrt64/lib -L$PWD/static-libs/lib"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig:$PWD/static-libs/lib/pkgconfig"
           HOST="--build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32"
           WINLIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -lws2_32 -liphlpapi -lcrypt32 -lbcrypt -ladvapi32 -luser32 -lgdi32 -lshell32"
-
-          echo "== iperf3 $IPERF_VERSION"
-          cd iperf-src
-          ./configure --prefix=/ucrt64 $HOST --disable-shared --enable-static \
-            --with-openssl=/ucrt64 --without-sctp LIBS="$WINLIBS" \
-            || { echo "== iperf config.log tail"; tail -80 config.log; exit 1; }
-          make -j"$jobs"
-          cp src/iperf3.exe ../nettools/iperf3.exe
-          cd ..
-
-          echo "== rsync $RSYNC_VERSION"
-          cd rsync-src
-          ./configure --prefix=/ucrt64 $HOST \
-            --disable-acl-support --disable-xattr-support \
-            --with-included-popt=no --with-included-zlib=no \
-            LIBS="$WINLIBS"
-          make -j"$jobs"
-          cp rsync.exe ../nettools/rsync.exe
-          cd ..
-
-          echo "== socat $SOCAT_VERSION"
-          cd socat-src
-          ./configure --prefix=/ucrt64 $HOST \
-            --enable-openssl --enable-readline --disable-libwrap \
-            LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfo -liconv $WINLIBS"
-          make -j"$jobs"
-          cp socat.exe ../nettools/socat.exe
-          cd ..
-
-          echo "== dig (BIND $BIND_VERSION)"
-          cd bind-src
-          ./configure --prefix=/ucrt64 $HOST \
-            --disable-shared --enable-static \
-            --with-openssl=/ucrt64 \
-            --without-lmdb --without-libcap --disable-linux-caps \
-            --without-jemalloc --without-cmocka --disable-dnstap \
-            --without-gssapi --disable-geoip \
-            LIBS="-lz -lws2_32 -liphlpapi -ldnsapi -lcrypt32 -lwinpthread"
-          make -j"$jobs"
-          cp bin/dig/dig.exe ../nettools/dig.exe
-          cd ..
+          : > windows-tool-status.txt
+          # 逐个试编、收集结果：官方均未支持原生 Windows（iperf3 官方平台
+          # Ubuntu/FreeBSD/macOS，socat/mtr 官方为 Cygwin/WSL，BIND 为
+          # Unix/Linux），失败的工具在汇总里列明，不悄悄丢弃。
+          attempt() {
+            name=$1; shift
+            echo "== $name"
+            if ( set -e; "$@" ); then
+              echo "$name OK" >> windows-tool-status.txt
+            else
+              echo "::warning::$name Windows 试编失败"
+              echo "$name FAIL" >> windows-tool-status.txt
+            fi
+          }
+          build_iperf3() {
+            cd iperf-src
+            ./configure --prefix=/ucrt64 $HOST --disable-shared --enable-static \
+              --with-openssl=/ucrt64 --without-sctp LIBS="$WINLIBS"
+            make -j"$jobs"
+            cp src/iperf3.exe ../nettools/iperf3.exe
+          }
+          build_rsync() {
+            cd rsync-src
+            ./configure --prefix=/ucrt64 $HOST \
+              --disable-acl-support --disable-xattr-support \
+              --with-included-popt=no --with-included-zlib=no \
+              LIBS="$WINLIBS"
+            make -j"$jobs"
+            cp rsync.exe ../nettools/rsync.exe
+          }
+          build_socat() {
+            cd socat-src
+            ./configure --prefix=/ucrt64 $HOST \
+              --enable-openssl --enable-openssl-base=/ucrt64 \
+              --enable-readline --disable-libwrap \
+              LIBS="-lssl -lcrypto -lreadline -lncursesw -ltinfo -liconv $WINLIBS"
+            make -j"$jobs"
+            cp socat.exe ../nettools/socat.exe
+          }
+          build_liburcu() {
+            # BIND 官方必需库 liburcu，MSYS2 无 mingw 包，源码静态编
+            v=$(curl -fsSL https://lttng.org/files/urcu/ \
+              | grep -oE 'userspace-rcu-[0-9]+(\.[0-9]+)+\.tar\.bz2' | sort -V | tail -1 \
+              | sed -E 's/^userspace-rcu-(.*)\.tar\.bz2$/\1/')
+            echo "liburcu $v (源码编译) Windows" >> windows-liburcu.txt
+            curl -fsSL -o liburcu.tar.bz2 "https://lttng.org/files/urcu/userspace-rcu-${v}.tar.bz2"
+            mkdir -p liburcu-src && tar xf liburcu.tar.bz2 -C liburcu-src --strip-components=1
+            cd liburcu-src
+            ./configure --prefix="$OLDPWD/static-libs" $HOST \
+              --disable-shared --enable-static
+            make -j"$jobs" && make install
+          }
+          build_dig() {
+            build_liburcu
+            cd ../bind-src
+            ./configure --prefix=/ucrt64 $HOST \
+              --disable-shared --enable-static \
+              --with-openssl=/ucrt64 --with-libxml2=/ucrt64 \
+              --without-lmdb --without-libcap --disable-linux-caps \
+              --without-jemalloc --without-cmocka --disable-dnstap \
+              --without-gssapi --disable-geoip \
+              LIBS="-lz -lws2_32 -liphlpapi -ldnsapi -lcrypt32 -lwinpthread"
+            make -j"$jobs"
+            cp bin/dig/dig.exe ../nettools/dig.exe
+          }
+          attempt iperf3 build_iperf3
+          attempt rsync build_rsync
+          attempt socat build_socat
+          attempt dig build_dig
+          echo "== Windows 工具试编汇总"
+          cat windows-tool-status.txt
           ls -la nettools/
+          if grep -q FAIL windows-tool-status.txt; then
+            echo "::error::有工具 Windows 试编失败，见汇总"
+            exit 1
+          fi
 
       - name: Build mtr [windows] (best effort)
         if: matrix.os_name == 'windows'
@@ -552,7 +611,7 @@ jobs:
           ./bootstrap.sh
           ./configure --prefix=/ucrt64 \
             --build=x86_64-w64-mingw32 --host=x86_64-w64-mingw32 \
-            --without-gtk LIBS="-lncursesw -ltinfo -lws2_32 -liphlpapi"
+            --without-gtk LIBS="-ljansson -lncursesw -ltinfo -lws2_32 -liphlpapi"
           make -j"$(nproc)"
           cp mtr.exe ../nettools/mtr.exe
           ../nettools/mtr.exe --version
@@ -573,6 +632,9 @@ jobs:
           ./iperf3 --version | grep -q "iperf 3"
           ./rsync --version | head -1
           ./rsync --version | grep -q "rsync.*version $RSYNC_VERSION"
+          ./rsync --version | grep -qi 'xxh'
+          ./rsync --version | grep -qi 'zstd'
+          ./rsync --version | grep -qi 'lz4' 
           ./socat -V | head -2
           ./socat -V | grep -qi "socat version $SOCAT_VERSION"
           ./dig -v
@@ -582,7 +644,7 @@ jobs:
           for b in iperf3 rsync socat dig mtr; do
             echo "-- ldd $b"
             ldd "$b" || true
-            if ldd "$b" 2>/dev/null | grep -E 'libssl|libcrypto|libpopt|libxxhash|libzstd|liblz4|libreadline|libncurses|libtinfo|libuv|libxml2|libjson-c|libnghttp2|libidn2|libunistring|libz\.so'; then
+            if ldd "$b" 2>/dev/null | grep -E 'libssl|libcrypto|libpopt|libxxhash|libzstd|liblz4|libreadline|libncurses|libtinfo|libuv|libxml2|libjson-c|libnghttp2|libidn2|libunistring|liburcu|libjansson|libacl|libattr|libz\.so'; then
               echo "::error::$b 仍有动态链接的自编依赖库"
               exit 1
             fi
@@ -642,6 +704,9 @@ jobs:
           ./iperf3.exe --version | grep -q "iperf 3"
           ./rsync.exe --version | head -1
           ./rsync.exe --version | grep -q "rsync.*version $RSYNC_VERSION"
+          ./rsync.exe --version | grep -qi 'xxh'
+          ./rsync.exe --version | grep -qi 'zstd'
+          ./rsync.exe --version | grep -qi 'lz4' 
           ./socat.exe -V | head -2
           ./socat.exe -V | grep -qi "socat version $SOCAT_VERSION"
           ./dig.exe -v
