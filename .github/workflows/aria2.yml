@@ -206,6 +206,7 @@ jobs:
             -DBUILD_STATIC_LIBS=ON -DCRYPTO_BACKEND=OpenSSL \
             -DENABLE_ZLIB_COMPRESSION=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
           build_cmake libuv libuv-src -DLIBUV_BUILD_SHARED=OFF -DBUILD_TESTING=OFF
+          cp "$prefix/lib/pkgconfig/libuv-static.pc" "$prefix/lib/pkgconfig/libuv.pc"
           echo "== gettext $GETTEXT_VERSION (libintl only)"
           cd gettext-src
           ./configure --prefix="$prefix" --disable-shared --enable-static \
@@ -283,6 +284,8 @@ jobs:
           export PKG_CONFIG="pkg-config --static"
           export PATH="$prefix/bin:$PATH"
           export LIBS="-ldl -lpthread -lm"
+          # 缓存的 prefix 可能只有 libuv-static.pc（aria2 查 libuv.pc）
+          cp -n "$prefix/lib/pkgconfig/libuv-static.pc" "$prefix/lib/pkgconfig/libuv.pc" 2>/dev/null || true
           cd aria2-src
           ./configure --prefix="$prefix/aria2" \
             --disable-shared --enable-static \
@@ -301,6 +304,8 @@ jobs:
           for l in xml2 sqlite3 cares ssh2 z intl iconv uv winpthread; do
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
+          find /ucrt64 -name 'libwinpthread.dll.a' -delete
+          ls /ucrt64/lib/libwinpthread.a
           export CPPFLAGS="-I/ucrt64/include -DLIBXML_STATIC"
           export CFLAGS="-O2"
           export CXXFLAGS="-O2"
