@@ -451,7 +451,7 @@ jobs:
           }
           #endif
           C
-          $s =~ s/(static int openssl_load_trust_files \(SSL_CTX \*ctx, const char \*dir\))/$helper\n$1/
+          $s =~ s/(static int openssl_load_trust_files\s*\(SSL_CTX \*ctx, const char \*dir\))/$helper\n$1/
             or die "anchor openssl_load_trust_files not found";
           $s =~ s/(if \(SSL_CTX_set_default_verify_paths\(ctx\)\) \{)/#ifdef _WIN32\n\t\tif (load_windows_root_store (ctx) > 0) {\n\t\t\tretval = 0;\n\t\t\tgoto end;\n\t\t}\n#endif\n\t\t$1/
             or die "anchor set_default_verify_paths not found";
