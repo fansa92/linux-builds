@@ -1,0 +1,457 @@
+name: curl Release Build (static, latest libs)
+
+# curl 静态版（套路同 wget.yml/wget2.yml，选项以官方 docs/INSTALL-CMAKE.md 为准）：
+# - Linux x86_64/aarch64：全部依赖库构建时取 latest、源码静态编入
+#   （glibc 动态、依赖全静态），证书走系统 CA 路径。
+# - Windows x86_64：MSYS2 ucrt64 预编译静态 .a 混合路线；
+#   官方 CMake 选项 CURL_CA_NATIVE=ON（8.19.0 加入）读 Windows 系统
+#   证书库，单文件直接用，不随包 ca-bundle.crt。
+# 依赖全加：OpenSSL/zlib/brotli/zstd/c-ares/libunistring/libidn2/libpsl/
+# libssh2/nghttp2/ngtcp2+nghttp3（HTTP/3）；不加 LDAP/GSSAPI/librtmp。
+# 编译缓存：actions/cache 缓存 static-libs prefix，key 含平台/架构与
+# versions.env+lib-rows.txt 哈希（全部依赖库实际版本号），无 restore-keys。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'curl 版本（例如 8.24.0）'
+        required: true
+        type: string
+        default: '8.24.0'
+      prerelease:
+        description: '标记为 Pre-release'
+        required: false
+        type: boolean
+        default: false
+      platform:
+        description: '构建平台（调试 Windows 时选 windows 只跑 Windows job）'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - windows
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-curl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platform == 'linux' && '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]' || inputs.platform == 'windows' && '[{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]' || '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"},{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]') }}
+    steps:
+      - name: Install build deps (Linux)
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential perl pkg-config cmake ninja-build \
+            gettext python3 xz-utils curl file
+
+      - name: Setup MSYS2 (Windows, prebuilt static libs)
+        if: matrix.os_name == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            base-devel
+            curl
+            xz
+            perl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-brotli
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-c-ares
+            mingw-w64-ucrt-x86_64-libunistring
+            mingw-w64-ucrt-x86_64-libidn2
+            mingw-w64-ucrt-x86_64-libpsl
+            mingw-w64-ucrt-x86_64-libssh2
+            mingw-w64-ucrt-x86_64-nghttp2
+            mingw-w64-ucrt-x86_64-nghttp3
+            mingw-w64-ucrt-x86_64-ngtcp2
+
+      # ---------- Linux：全源码 ----------
+      - name: Fetch sources (latest) [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh_latest() {
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$1/releases/latest" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+          }
+          gnu_latest() {
+            curl -fsSL "https://ftp.gnu.org/gnu/$1/" \
+              | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
+              | sed -E "s/^$2-(.*)\.tar\.gz$/\1/"
+          }
+          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
+          BROTLI_VERSION=$(gh_latest google/brotli | sed 's/^v//')
+          ZSTD_VERSION=$(gh_latest facebook/zstd | sed 's/^v//')
+          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
+          LIBPSL_VERSION=$(gh_latest rockdaboot/libpsl)
+          LIBSSH2_VERSION=$(gh_latest libssh2/libssh2 | sed 's/^libssh2-//')
+          NGHTTP2_VERSION=$(gh_latest nghttp2/nghttp2 | sed 's/^v//')
+          NGHTTP3_VERSION=$(gh_latest ngtcp2/nghttp3 | sed 's/^v//')
+          NGTCP2_VERSION=$(gh_latest ngtcp2/ngtcp2 | sed 's/^v//')
+          LIBUNISTRING_VERSION=$(gnu_latest libunistring libunistring)
+          LIBIDN2_VERSION=$(gnu_latest libidn libidn2)
+          for v in OPENSSL ZLIB BROTLI ZSTD CARES LIBPSL LIBSSH2 NGHTTP2 \
+                   NGHTTP3 NGTCP2 LIBUNISTRING LIBIDN2; do
+            eval "echo ${v}_VERSION=\$${v}_VERSION" >> versions.env
+          done
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          : > lib-rows.txt
+          row OpenSSL "$OPENSSL_VERSION"
+          row zlib "$ZLIB_VERSION"
+          row brotli "$BROTLI_VERSION"
+          row zstd "$ZSTD_VERSION"
+          row c-ares "$CARES_VERSION"
+          row libunistring "$LIBUNISTRING_VERSION"
+          row libidn2 "$LIBIDN2_VERSION"
+          row libpsl "$LIBPSL_VERSION"
+          row libssh2 "$LIBSSH2_VERSION"
+          row nghttp2 "$NGHTTP2_VERSION"
+          row nghttp3 "$NGHTTP3_VERSION"
+          row ngtcp2 "$NGTCP2_VERSION"
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
+          dl curl.tar.gz "https://curl.se/download/curl-${{ inputs.version }}.tar.gz"
+          mv "curl-${{ inputs.version }}" curl-src
+          dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+          mv "openssl-${OPENSSL_VERSION}" openssl-src
+          dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz"
+          mv "zlib-${ZLIB_VERSION}" zlib-src
+          dl brotli.tar.gz "https://github.com/google/brotli/archive/refs/tags/v${BROTLI_VERSION}.tar.gz"
+          mv "brotli-${BROTLI_VERSION}" brotli-src
+          dl zstd.tar.gz "https://github.com/facebook/zstd/releases/download/v${ZSTD_VERSION}/zstd-${ZSTD_VERSION}.tar.gz"
+          mv "zstd-${ZSTD_VERSION}" zstd-src
+          dl c-ares.tar.gz "https://github.com/c-ares/c-ares/releases/download/v${CARES_VERSION}/c-ares-${CARES_VERSION}.tar.gz"
+          mv "c-ares-${CARES_VERSION}" c-ares-src
+          dl libunistring.tar.gz "https://ftp.gnu.org/gnu/libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.gz"
+          mv "libunistring-${LIBUNISTRING_VERSION}" libunistring-src
+          dl libidn2.tar.gz "https://ftp.gnu.org/gnu/libidn/libidn2-${LIBIDN2_VERSION}.tar.gz"
+          mv "libidn2-${LIBIDN2_VERSION}" libidn2-src
+          dl libpsl.tar.gz "https://github.com/rockdaboot/libpsl/releases/download/${LIBPSL_VERSION}/libpsl-${LIBPSL_VERSION}.tar.gz"
+          mv "libpsl-${LIBPSL_VERSION}" libpsl-src
+          dl libssh2.tar.gz "https://github.com/libssh2/libssh2/releases/download/libssh2-${LIBSSH2_VERSION}/libssh2-${LIBSSH2_VERSION}.tar.gz"
+          mv "libssh2-${LIBSSH2_VERSION}" libssh2-src
+          dl nghttp2.tar.gz "https://github.com/nghttp2/nghttp2/releases/download/v${NGHTTP2_VERSION}/nghttp2-${NGHTTP2_VERSION}.tar.gz"
+          mv "nghttp2-${NGHTTP2_VERSION}" nghttp2-src
+          dl nghttp3.tar.gz "https://github.com/ngtcp2/nghttp3/releases/download/v${NGHTTP3_VERSION}/nghttp3-${NGHTTP3_VERSION}.tar.gz"
+          mv "nghttp3-${NGHTTP3_VERSION}" nghttp3-src
+          dl ngtcp2.tar.gz "https://github.com/ngtcp2/ngtcp2/releases/download/v${NGTCP2_VERSION}/ngtcp2-${NGTCP2_VERSION}.tar.gz"
+          mv "ngtcp2-${NGTCP2_VERSION}" ngtcp2-src
+          cat lib-rows.txt
+
+      - name: Restore static-libs cache [linux]
+        if: matrix.os_name == 'linux'
+        id: cache-linux
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: curl-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Build static libraries [linux]
+        if: matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eu
+          . ./versions.env
+          prefix="$PWD/static-libs"
+          mkdir -p "$prefix"
+          jobs="$(nproc)"
+          export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          build_autotools() {
+            dir=$1; shift
+            echo "== $dir"
+            cd "$dir"
+            ./configure --prefix="$prefix" --disable-shared --enable-static "$@"
+            make -j"$jobs" && make install
+            cd ..
+          }
+          build_cmake() {
+            name=$1; src=$2; shift 2
+            echo "== $name"
+            cmake -S "$src" -B "$name-build" -G Ninja \
+              -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_PREFIX_PATH="$prefix" \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@"
+            cmake --build "$name-build" -j "$jobs"
+            cmake --install "$name-build"
+          }
+          echo "== zlib $ZLIB_VERSION"
+          cd zlib-src && ./configure --prefix="$prefix" --static && make -j"$jobs" && make install && cd ..
+          echo "== OpenSSL $OPENSSL_VERSION"
+          cd openssl-src
+          ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared -fPIC
+          make -j"$jobs" && make install_sw
+          cd ..
+          build_cmake brotli brotli-src -DBUILD_SHARED_LIBS=OFF -DBROTLI_DISABLE_TESTS=ON
+          build_cmake zstd zstd-src/build/cmake -DZSTD_BUILD_SHARED=OFF \
+            -DZSTD_BUILD_STATIC=ON -DZSTD_BUILD_PROGRAMS=OFF -DZSTD_BUILD_TESTS=OFF
+          build_cmake c-ares c-ares-src -DCARES_STATIC=ON -DCARES_SHARED=OFF \
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF
+          build_autotools libunistring-src --disable-rpath
+          build_autotools libidn2-src --disable-doc --disable-rpath
+          build_autotools libpsl-src --enable-runtime=libidn2 --disable-man --disable-gtk-doc-html --disable-rpath
+          build_cmake libssh2 libssh2-src -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_STATIC_LIBS=ON -DCRYPTO_BACKEND=OpenSSL \
+            -DENABLE_ZLIB_COMPRESSION=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
+          build_autotools nghttp2-src --enable-lib-only --disable-python-bindings
+          build_cmake nghttp3 nghttp3-src -DENABLE_STATIC_LIB=ON \
+            -DENABLE_SHARED_LIB=OFF -DENABLE_LIB_ONLY=ON
+          build_cmake ngtcp2 ngtcp2-src -DENABLE_STATIC_LIB=ON \
+            -DENABLE_SHARED_LIB=OFF -DENABLE_LIB_ONLY=ON -DENABLE_OPENSSL=ON
+          ls "$prefix/lib"/*.a
+
+      # ---------- Windows：MSYS2 预编译 ----------
+      - name: Fetch curl source [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          curl -fsSL -o curl.tar.gz "https://curl.se/download/curl-${{ inputs.version }}.tar.gz"
+          tar xf curl.tar.gz || echo "::warning::解压有警告（符号链接），继续"
+          mv "curl-${{ inputs.version }}" curl-src
+          : > versions.env
+          : > lib-rows.txt
+          pkg_row() {
+            v=$(pacman -Q "mingw-w64-ucrt-x86_64-$2" | awk '{print $2}' | sed -E 's/-[0-9]+$//')
+            echo "| $1 | $v | MSYS2 预编译 | Windows |" >> lib-rows.txt
+            echo "$3=$v" >> versions.env
+          }
+          pkg_row OpenSSL openssl OPENSSL_VERSION
+          pkg_row zlib zlib ZLIB_VERSION
+          pkg_row brotli brotli BROTLI_VERSION
+          pkg_row zstd zstd ZSTD_VERSION
+          pkg_row c-ares c-ares CARES_VERSION
+          pkg_row libunistring libunistring LIBUNISTRING_VERSION
+          pkg_row libidn2 libidn2 LIBIDN2_VERSION
+          pkg_row libpsl libpsl LIBPSL_VERSION
+          pkg_row libssh2 libssh2 LIBSSH2_VERSION
+          pkg_row nghttp2 nghttp2 NGHTTP2_VERSION
+          pkg_row nghttp3 nghttp3 NGHTTP3_VERSION
+          pkg_row ngtcp2 ngtcp2 NGTCP2_VERSION
+          cat lib-rows.txt
+          ls /ucrt64/lib/libssl.a /ucrt64/lib/libngtcp2.a \
+             /ucrt64/lib/libngtcp2_crypto_ossl.a /ucrt64/lib/libnghttp3.a \
+             /ucrt64/lib/libssh2.a /ucrt64/lib/libcares.a
+
+      - name: Restore static-libs cache [windows]
+        if: matrix.os_name == 'windows'
+        id: cache-windows
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: curl-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Prepare static-libs placeholder [windows]
+        if: matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          # Windows 全部用 MSYS2 预编译静态库，无源码库需缓存；
+          # 留占位文件使缓存口径与 Linux 一致（key 含全部库版本）
+          mkdir -p static-libs
+          cp versions.env static-libs/versions.env
+
+      - name: Save static-libs cache
+        if: (matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true') || (matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true')
+        uses: actions/cache/save@v4
+        with:
+          path: static-libs
+          key: ${{ steps.cache-linux.outputs.cache-primary-key || steps.cache-windows.outputs.cache-primary-key }}
+
+      # ---------- curl 本体（官方 CMake 选项） ----------
+      - name: Build curl [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          prefix="$PWD/static-libs"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          cmake -S curl-src -B curl-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$prefix/curl" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$prefix" \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_STATIC_CURL=ON \
+            -DBUILD_CURL_EXE=ON -DBUILD_TESTING=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
+            -DCURL_USE_OPENSSL=ON -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DZLIB_USE_STATIC_LIBS=ON \
+            -DCURL_BROTLI=ON -DCURL_ZSTD=ON -DENABLE_ARES=ON \
+            -DCARES_USE_STATIC_LIBS=ON \
+            -DUSE_LIBIDN2=ON -DCURL_USE_LIBPSL=ON \
+            -DCURL_USE_LIBSSH2=ON -DLIBSSH2_USE_STATIC_LIBS=ON \
+            -DUSE_NGHTTP2=ON -DUSE_NGTCP2=ON \
+            -DNGHTTP3_USE_STATIC_LIBS=ON -DNGTCP2_USE_STATIC_LIBS=ON \
+            -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
+            -DCURL_USE_GSSAPI=OFF -DCURL_USE_LIBSSH=OFF \
+            -DCURL_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt \
+            -DCURL_CA_PATH=/etc/ssl/certs
+          cmake --build curl-build -j "$(nproc)"
+
+      - name: Build curl [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          # 删 .dll.a 强制静态链接预编译 .a
+          for l in ssl crypto z brotlidec brotlicommon brotlienc zstd cares \
+                   unistring idn2 psl ssh2 nghttp2 nghttp3 ngtcp2 \
+                   ngtcp2_crypto_ossl winpthread; do
+            rm -f "/ucrt64/lib/lib$l.dll.a"
+          done
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          cmake -S curl-src -B curl-build -G Ninja \
+            -DCMAKE_INSTALL_PREFIX="$PWD/static-libs/curl" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH=/ucrt64 \
+            -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON -DBUILD_STATIC_CURL=ON \
+            -DBUILD_CURL_EXE=ON -DBUILD_TESTING=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF \
+            -DENABLE_UNICODE=ON \
+            -DCURL_USE_OPENSSL=ON -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DZLIB_USE_STATIC_LIBS=ON \
+            -DCURL_BROTLI=ON -DCURL_ZSTD=ON -DENABLE_ARES=ON \
+            -DCARES_USE_STATIC_LIBS=ON \
+            -DUSE_LIBIDN2=ON -DCURL_USE_LIBPSL=ON \
+            -DCURL_USE_LIBSSH2=ON -DLIBSSH2_USE_STATIC_LIBS=ON \
+            -DUSE_NGHTTP2=ON -DUSE_NGTCP2=ON \
+            -DNGHTTP3_USE_STATIC_LIBS=ON -DNGTCP2_USE_STATIC_LIBS=ON \
+            -DCURL_DISABLE_LDAP=ON -DCURL_DISABLE_LDAPS=ON \
+            -DCURL_USE_GSSAPI=OFF -DCURL_USE_LIBSSH=OFF \
+            -DCURL_CA_NATIVE=ON
+          cmake --build curl-build -j "$(nproc)"
+
+      - name: Verify and package [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          out="curl-${{ inputs.version }}-${{ matrix.arch }}-linux"
+          cp curl-build/src/curl "$out"
+          strip "$out" || true
+          "./$out" -V | tee version.txt
+          grep -q '^curl ${{ inputs.version }} ' version.txt
+          for feat in HTTP2 HTTP3 brotli zstd AsynchDNS IDN PSL; do
+            grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
+          done
+          for proto in https scp sftp; do
+            grep -qE "^Protocols:.*\b$proto\b" version.txt || { echo "::error::缺少协议 $proto"; exit 1; }
+          done
+          ldd "$out"
+          if ldd "$out" | grep -E 'libssl|libcrypto|libidn2|libunistring|libpsl|libssh2|libnghttp2|libnghttp3|libngtcp2|libcares|libbrotli|libzstd|libcurl|libz\.so'; then
+            echo '::error::仍有动态链接的自编依赖库'
+            exit 1
+          fi
+          "./$out" -fsSL https://example.com/ | grep -qi 'example domain'
+          echo "https 实测下载 OK"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-linux.md"
+          sha256sum "$out" > "$out.sha256"
+          ls -la "$out"
+
+      - name: Verify and package [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          out="curl-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
+          cp curl-build/src/curl.exe "$out"
+          strip "$out" || true
+          "./$out" -V | tee version.txt
+          grep -q '^curl ${{ inputs.version }} ' version.txt
+          for feat in HTTP2 HTTP3 brotli zstd AsynchDNS IDN PSL; do
+            grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
+          done
+          for proto in https scp sftp; do
+            grep -qE "^Protocols:.*\b$proto\b" version.txt || { echo "::error::缺少协议 $proto"; exit 1; }
+          done
+          objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
+          if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz'; then
+            echo '::error::仍有非系统 DLL 依赖'
+            exit 1
+          fi
+          "./$out" -fsSL https://example.com/ | grep -qi 'example domain'
+          echo "https 裸跑实测下载 OK（CURL_CA_NATIVE 系统证书库）"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-windows.md"
+          sha256sum "$out" > "$out.sha256"
+          ls -la "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+          path: |
+            curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
+            curl-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
+            lib-rows-${{ matrix.arch }}-${{ matrix.os_name }}.md
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    if: inputs.platform == 'all'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Merge checksums and generate release body
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS.txt
+          ls -la
+          {
+            echo "curl ${{ inputs.version }} 静态版。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库，单文件 exe 只依赖系统 DLL。支持 HTTP/2、HTTP/3（ngtcp2+nghttp3）、brotli/zstd、c-ares 异步 DNS、IDN、PSL、SCP/SFTP。"
+            echo
+            echo "## 平台"
+            echo "- Linux x86_64"
+            echo "- Linux aarch64"
+            echo "- Windows x86_64"
+            echo
+            echo "Windows 版以官方 CURL_CA_NATIVE 选项读 Windows 系统证书库，https 单文件直接用，不需要 ca-bundle.crt；Linux 版走系统 CA 路径。"
+            echo
+            echo "## 库版本（构建时实际版本）"
+            echo
+            echo "| 库 | 版本 | 来源 | 适用平台 |"
+            echo "|---|---|---|---|"
+            echo "| curl | ${{ inputs.version }} | 源码编译 | 全部 |"
+            cat lib-rows-x86_64-linux.md
+            cat lib-rows-x86_64-windows.md
+          } > ../release-body.md
+          cat ../release-body.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: curl-${{ inputs.version }}
+          name: curl ${{ inputs.version }}
+          prerelease: ${{ inputs.prerelease }}
+          files: |
+            dist/curl-*-linux
+            dist/curl-*-windows.exe
+            dist/SHA256SUMS.txt
+          body_path: release-body.md
