@@ -1,0 +1,428 @@
+name: aria2 Release Build (static, latest libs)
+
+# aria2 静态版（套路同 wget.yml/wget2.yml，依赖以官方 README Dependency 表为准）：
+# - Linux x86_64/aarch64：全部依赖库构建时取 latest、源码静态编入
+#   （glibc 动态、依赖全静态），TLS 用 OpenSSL，证书走系统 CA。
+# - Windows x86_64：MSYS2 ucrt64 预编译静态 .a 混合路线；TLS 用 aria2
+#   自带 WinTLS（Schannel，官方默认优先），自动读 Windows 系统证书库，
+#   不用 OpenSSL、不打证书补丁；libssh2 用 WinCNG 变体包，同样不引 OpenSSL。
+# 依赖：OpenSSL(Linux)/libxml2/sqlite3/c-ares/libssh2/zlib/gettext/
+# libiconv(Windows)/libuv。C++ 静态链 libstdc++/libgcc。
+# 编译缓存：actions/cache 缓存 static-libs prefix，key 含平台/架构与
+# versions.env+lib-rows.txt 哈希（全部依赖库实际版本号），无 restore-keys。
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'aria2 版本（例如 1.37.0）'
+        required: true
+        type: string
+        default: '1.37.0'
+      prerelease:
+        description: '标记为 Pre-release'
+        required: false
+        type: boolean
+        default: false
+      platform:
+        description: '构建平台（调试 Windows 时选 windows 只跑 Windows job）'
+        required: true
+        type: choice
+        default: all
+        options:
+          - all
+          - linux
+          - windows
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-aria2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: aria2-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.platform == 'linux' && '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"}]' || inputs.platform == 'windows' && '[{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]' || '[{"runner":"ubuntu-latest","arch":"x86_64","os_name":"linux"},{"runner":"ubuntu-24.04-arm","arch":"aarch64","os_name":"linux"},{"runner":"windows-latest","arch":"x86_64","os_name":"windows"}]') }}
+    steps:
+      - name: Install build deps (Linux)
+        if: matrix.os_name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential perl pkg-config cmake ninja-build \
+            gettext python3 xz-utils curl file
+
+      - name: Setup MSYS2 (Windows, prebuilt static libs)
+        if: matrix.os_name == 'windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            base-devel
+            curl
+            xz
+            perl
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gettext-tools
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-c-ares
+            mingw-w64-ucrt-x86_64-libssh2-wincng
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-gettext-runtime
+            mingw-w64-ucrt-x86_64-libiconv
+            mingw-w64-ucrt-x86_64-libuv
+
+      # ---------- Linux：全源码 ----------
+      - name: Fetch sources (latest) [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          gh_latest() {
+            curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+              "https://api.github.com/repos/$1/releases/latest" \
+              | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"])'
+          }
+          gnu_latest() {
+            curl -fsSL "https://ftp.gnu.org/gnu/$1/" \
+              | grep -oE "$2-[0-9]+(\.[0-9]+)+\.tar\.gz" | sort -V | tail -1 \
+              | sed -E "s/^$2-(.*)\.tar\.gz$/\1/"
+          }
+          OPENSSL_VERSION=$(gh_latest openssl/openssl | sed 's/^openssl-//')
+          ZLIB_VERSION=$(gh_latest madler/zlib | sed 's/^v//')
+          LIBXML2_VERSION=$(gh_latest GNOME/libxml2 | sed 's/^v//')
+          CARES_VERSION=$(gh_latest c-ares/c-ares | sed 's/^v//')
+          LIBSSH2_VERSION=$(gh_latest libssh2/libssh2 | sed 's/^libssh2-//')
+          LIBUV_VERSION=$(gh_latest libuv/libuv | sed 's/^v//')
+          GETTEXT_VERSION=$(gnu_latest gettext gettext)
+          # sqlite 官方 autoconf 包：从下载页取最新路径与版本号
+          SQLITE_PATH=$(curl -fsSL "https://sqlite.org/download.html" \
+            | grep -oE '[0-9]{4}/sqlite-autoconf-[0-9]+\.tar\.gz' | sort -V | tail -1)
+          SQLITE_NUM=$(echo "$SQLITE_PATH" | grep -oE '[0-9]+\.tar\.gz' | sed 's/\.tar\.gz//')
+          SQLITE_VERSION=$(python3 -c "
+          n='$SQLITE_NUM'.zfill(7)
+          print(f'{int(n[0])}.{int(n[1:3])}.{int(n[3:5])}')")
+          echo "SQLITE_PATH=$SQLITE_PATH" >> versions.env
+          for v in OPENSSL ZLIB LIBXML2 CARES LIBSSH2 LIBUV GETTEXT SQLITE; do
+            eval "echo ${v}_VERSION=\$${v}_VERSION" >> versions.env
+          done
+          row() { echo "| $1 | $2 | 源码编译 | Linux |" >> lib-rows.txt; }
+          : > lib-rows.txt
+          row OpenSSL "$OPENSSL_VERSION"
+          row zlib "$ZLIB_VERSION"
+          row libxml2 "$LIBXML2_VERSION"
+          row sqlite3 "$SQLITE_VERSION"
+          row c-ares "$CARES_VERSION"
+          row libssh2 "$LIBSSH2_VERSION"
+          row libuv "$LIBUV_VERSION"
+          row gettext "$GETTEXT_VERSION"
+          dl() { echo ">> $1"; curl -fsSL -o "$1" "$2"; tar xf "$1"; }
+          dl aria2.tar.xz "https://github.com/aria2/aria2/releases/download/release-${{ inputs.version }}/aria2-${{ inputs.version }}.tar.xz"
+          mv "aria2-${{ inputs.version }}" aria2-src
+          dl openssl.tar.gz "https://github.com/openssl/openssl/releases/download/openssl-${OPENSSL_VERSION}/openssl-${OPENSSL_VERSION}.tar.gz"
+          mv "openssl-${OPENSSL_VERSION}" openssl-src
+          dl zlib.tar.gz "https://github.com/madler/zlib/releases/download/v${ZLIB_VERSION}/zlib-${ZLIB_VERSION}.tar.gz"
+          mv "zlib-${ZLIB_VERSION}" zlib-src
+          LIBXML2_SERIES=$(echo "$LIBXML2_VERSION" | cut -d. -f1,2)
+          dl libxml2.tar.xz "https://download.gnome.org/sources/libxml2/${LIBXML2_SERIES}/libxml2-${LIBXML2_VERSION}.tar.xz"
+          mv "libxml2-${LIBXML2_VERSION}" libxml2-src
+          dl sqlite.tar.gz "https://sqlite.org/${SQLITE_PATH}"
+          mv sqlite-autoconf-* sqlite-src
+          dl c-ares.tar.gz "https://github.com/c-ares/c-ares/releases/download/v${CARES_VERSION}/c-ares-${CARES_VERSION}.tar.gz"
+          mv "c-ares-${CARES_VERSION}" c-ares-src
+          dl libssh2.tar.gz "https://github.com/libssh2/libssh2/releases/download/libssh2-${LIBSSH2_VERSION}/libssh2-${LIBSSH2_VERSION}.tar.gz"
+          mv "libssh2-${LIBSSH2_VERSION}" libssh2-src
+          dl libuv.tar.gz "https://github.com/libuv/libuv/archive/refs/tags/v${LIBUV_VERSION}.tar.gz"
+          mv "libuv-${LIBUV_VERSION}" libuv-src
+          dl gettext.tar.gz "https://ftp.gnu.org/gnu/gettext/gettext-${GETTEXT_VERSION}.tar.gz"
+          mv "gettext-${GETTEXT_VERSION}" gettext-src
+          cat lib-rows.txt
+
+      - name: Restore static-libs cache [linux]
+        if: matrix.os_name == 'linux'
+        id: cache-linux
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: aria2-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Build static libraries [linux]
+        if: matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -eu
+          . ./versions.env
+          prefix="$PWD/static-libs"
+          mkdir -p "$prefix"
+          jobs="$(nproc)"
+          export CPPFLAGS="-I$prefix/include"
+          export CFLAGS="-fPIC -O2"
+          export CXXFLAGS="-fPIC -O2"
+          export LDFLAGS="-L$prefix/lib"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PATH="$prefix/bin:$PATH"
+          build_cmake() {
+            name=$1; src=$2; shift 2
+            echo "== $name"
+            cmake -S "$src" -B "$name-build" -G Ninja \
+              -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_PREFIX_PATH="$prefix" \
+              -DCMAKE_POSITION_INDEPENDENT_CODE=ON "$@"
+            cmake --build "$name-build" -j "$jobs"
+            cmake --install "$name-build"
+          }
+          echo "== zlib $ZLIB_VERSION"
+          cd zlib-src && ./configure --prefix="$prefix" --static && make -j"$jobs" && make install && cd ..
+          echo "== OpenSSL $OPENSSL_VERSION"
+          cd openssl-src
+          ./config --prefix="$prefix" --libdir=lib --openssldir=/etc/ssl no-shared -fPIC
+          make -j"$jobs" && make install_sw
+          cd ..
+          build_cmake libxml2 libxml2-src -DBUILD_SHARED_LIBS=OFF \
+            -DLIBXML2_WITH_PYTHON=OFF -DLIBXML2_WITH_PROGRAMS=OFF \
+            -DLIBXML2_WITH_TESTS=OFF -DLIBXML2_WITH_LZMA=OFF \
+            -DLIBXML2_WITH_ZLIB=ON -DLIBXML2_WITH_ICONV=ON
+          echo "== sqlite3 $SQLITE_VERSION"
+          cd sqlite-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static
+          make -j"$jobs" && make install
+          cd ..
+          build_cmake c-ares c-ares-src -DCARES_STATIC=ON -DCARES_SHARED=OFF \
+            -DCARES_BUILD_TOOLS=OFF -DCARES_BUILD_TESTS=OFF
+          build_cmake libssh2 libssh2-src -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_STATIC_LIBS=ON -DCRYPTO_BACKEND=OpenSSL \
+            -DENABLE_ZLIB_COMPRESSION=ON -DBUILD_EXAMPLES=OFF -DBUILD_TESTING=OFF
+          build_cmake libuv libuv-src -DLIBUV_BUILD_SHARED=OFF -DBUILD_TESTING=OFF
+          echo "== gettext $GETTEXT_VERSION (libintl only)"
+          cd gettext-src
+          ./configure --prefix="$prefix" --disable-shared --enable-static \
+            --disable-java --disable-csharp --disable-openmp --without-emacs
+          make -C gettext-runtime -j"$jobs"
+          make -C gettext-runtime install
+          cd ..
+          ls "$prefix/lib"/*.a
+
+      # ---------- Windows：MSYS2 预编译 + WinTLS ----------
+      - name: Fetch aria2 source [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          curl -fsSL -o aria2.tar.xz "https://github.com/aria2/aria2/releases/download/release-${{ inputs.version }}/aria2-${{ inputs.version }}.tar.xz"
+          tar xf aria2.tar.xz || echo "::warning::解压有警告（符号链接），继续"
+          mv "aria2-${{ inputs.version }}" aria2-src
+          : > versions.env
+          : > lib-rows.txt
+          echo "| WinTLS (Schannel) | 系统自带 | Windows 系统组件 | Windows |" >> lib-rows.txt
+          pkg_row() {
+            v=$(pacman -Q "mingw-w64-ucrt-x86_64-$2" | awk '{print $2}' | sed -E 's/-[0-9]+$//')
+            echo "| $1 | $v | MSYS2 预编译 | Windows |" >> lib-rows.txt
+            echo "$3=$v" >> versions.env
+          }
+          pkg_row libxml2 libxml2 LIBXML2_VERSION
+          pkg_row sqlite3 sqlite3 SQLITE_VERSION
+          pkg_row c-ares c-ares CARES_VERSION
+          pkg_row "libssh2 (WinCNG)" libssh2-wincng LIBSSH2_VERSION
+          pkg_row zlib zlib ZLIB_VERSION
+          pkg_row gettext-runtime gettext-runtime GETTEXT_VERSION
+          pkg_row libiconv libiconv LIBICONV_VERSION
+          pkg_row libuv libuv LIBUV_VERSION
+          cat lib-rows.txt
+          ls /ucrt64/lib/libxml2.a /ucrt64/lib/libsqlite3.a \
+             /ucrt64/lib/libcares.a /ucrt64/lib/libssh2.a /ucrt64/lib/libuv.a
+
+      - name: Restore static-libs cache [windows]
+        if: matrix.os_name == 'windows'
+        id: cache-windows
+        uses: actions/cache/restore@v4
+        with:
+          path: static-libs
+          key: aria2-static-libs-${{ matrix.os_name }}-${{ matrix.arch }}-v1-${{ hashFiles('versions.env', 'lib-rows.txt') }}
+
+      - name: Prepare static-libs placeholder [windows]
+        if: matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true'
+        shell: msys2 {0}
+        run: |
+          # Windows 全部用 MSYS2 预编译静态库，无源码库需缓存；
+          # 留占位文件使缓存口径与 Linux 一致（key 含全部库版本）
+          mkdir -p static-libs
+          cp versions.env static-libs/versions.env
+
+      - name: Save static-libs cache
+        if: (matrix.os_name == 'linux' && steps.cache-linux.outputs.cache-hit != 'true') || (matrix.os_name == 'windows' && steps.cache-windows.outputs.cache-hit != 'true')
+        uses: actions/cache/save@v4
+        with:
+          path: static-libs
+          key: ${{ steps.cache-linux.outputs.cache-primary-key || steps.cache-windows.outputs.cache-primary-key }}
+
+      # ---------- aria2 本体 ----------
+      - name: Build aria2 [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          prefix="$PWD/static-libs"
+          export CPPFLAGS="-I$prefix/include -DLIBXML_STATIC"
+          export CFLAGS="-O2"
+          export CXXFLAGS="-O2"
+          export LDFLAGS="-L$prefix/lib -static-libstdc++ -static-libgcc"
+          export PKG_CONFIG_PATH="$prefix/lib/pkgconfig"
+          export PKG_CONFIG="pkg-config --static"
+          export PATH="$prefix/bin:$PATH"
+          export LIBS="-ldl -lpthread -lm"
+          cd aria2-src
+          ./configure --prefix="$prefix/aria2" \
+            --disable-shared --enable-static \
+            --without-gnutls --without-libnettle --without-libgmp \
+            --without-libgcrypt --without-libexpat \
+            --with-libuv \
+            --with-ca-bundle=/etc/ssl/certs/ca-certificates.crt \
+            --disable-rpath
+          make -j"$(nproc)"
+
+      - name: Build aria2 [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          for l in xml2 sqlite3 cares ssh2 z intl iconv uv winpthread; do
+            rm -f "/ucrt64/lib/lib$l.dll.a"
+          done
+          export CPPFLAGS="-I/ucrt64/include -DLIBXML_STATIC"
+          export CFLAGS="-O2"
+          export CXXFLAGS="-O2"
+          export LDFLAGS="-L/ucrt64/lib -static-libstdc++ -static-libgcc"
+          export PKG_CONFIG_PATH="/ucrt64/lib/pkgconfig"
+          export PKG_CONFIG="pkg-config --static"
+          export PATH="/ucrt64/bin:$PATH"
+          export LIBS="-Wl,-Bstatic -lwinpthread -Wl,-Bdynamic -liphlpapi -lpsapi -luserenv -ldbghelp -lole32 -luuid -lws2_32 -lcrypt32 -lbcrypt -lsecur32 -lnormaliz"
+          cd aria2-src
+          # WinTLS 为官方默认（--without-wintls 不给即启用），
+          # 显式关 OpenSSL/GnuTLS/nettle/gcrypt，保证只用 Schannel
+          ./configure --prefix="$PWD/../static-libs/aria2" \
+            --disable-shared --enable-static \
+            --without-openssl --without-gnutls --without-libnettle \
+            --without-libgmp --without-libgcrypt --without-libexpat \
+            --with-libuv \
+            --with-libintl-prefix=/ucrt64 --with-libiconv-prefix=/ucrt64 \
+            --disable-rpath
+          grep -E 'WinTLS|OpenSSL|GnuTLS' config.log | head -5 || true
+          make -j"$(nproc)"
+
+      - name: Verify and package [linux]
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -eu
+          out="aria2-${{ inputs.version }}-${{ matrix.arch }}-linux"
+          cp aria2-src/src/aria2c "$out"
+          strip "$out" || true
+          "./$out" --version | tee version.txt
+          grep -q '^aria2 version ${{ inputs.version }}' version.txt
+          for feat in HTTPS BitTorrent Metalink XML-RPC SFTP "Async DNS"; do
+            grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
+          done
+          ldd "$out"
+          if ldd "$out" | grep -E 'libssl|libcrypto|libxml2|libsqlite3|libcares|libssh2|libuv|libintl|libstdc\+\+|libz\.so'; then
+            echo '::error::仍有动态链接的自编依赖库'
+            exit 1
+          fi
+          "./$out" --console-log-level=warn --allow-overwrite=true -o example.html https://example.com/
+          grep -qi 'example domain' example.html
+          echo "https 实测下载 OK"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-linux.md"
+          sha256sum "$out" > "$out.sha256"
+          ls -la "$out"
+
+      - name: Verify and package [windows]
+        if: matrix.os_name == 'windows'
+        shell: msys2 {0}
+        run: |
+          set -eu
+          out="aria2-${{ inputs.version }}-${{ matrix.arch }}-windows.exe"
+          cp aria2-src/src/aria2c.exe "$out"
+          strip "$out" || true
+          "./$out" --version | tee version.txt
+          grep -q '^aria2 version ${{ inputs.version }}' version.txt
+          for feat in HTTPS BitTorrent Metalink XML-RPC SFTP "Async DNS"; do
+            grep -q -- "$feat" version.txt || { echo "::error::缺少特性 $feat"; exit 1; }
+          done
+          objdump -p "$out" | grep 'DLL Name' | tee dlls.txt
+          if grep 'DLL Name' dlls.txt | grep -viE 'KERNEL32|WS2_32|CRYPT32|ADVAPI32|USER32|SHELL32|IPHLPAPI|bcrypt|Secur32|api-ms-win|msvcrt|ucrtbase|VCRUNTIME|ntdll|RPCRT4|ole32|OLEAUT32|GDI32|WINMM|dbghelp|PSAPI|SETUPAPI|CFGMGR32|POWRPROF|DNSAPI|SHLWAPI|Normaliz|USERENV'; then
+            echo '::error::仍有非系统 DLL 依赖'
+            exit 1
+          fi
+          "./$out" --console-log-level=warn --allow-overwrite=true -o example.html https://example.com/
+          grep -qi 'example domain' example.html
+          echo "https 裸跑实测下载 OK（WinTLS 系统证书库）"
+          cp lib-rows.txt "lib-rows-${{ matrix.arch }}-windows.md"
+          sha256sum "$out" > "$out.sha256"
+          ls -la "$out"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aria2-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}
+          path: |
+            aria2-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}
+            aria2-${{ inputs.version }}-${{ matrix.arch }}-${{ matrix.os_name }}${{ matrix.os_name == 'windows' && '.exe' || '' }}.sha256
+            lib-rows-${{ matrix.arch }}-${{ matrix.os_name }}.md
+          if-no-files-found: error
+
+  release:
+    name: Publish Release
+    if: inputs.platform == 'all'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Merge checksums and generate release body
+        run: |
+          cd dist
+          cat *.sha256 > SHA256SUMS.txt
+          ls -la
+          {
+            echo "aria2 ${{ inputs.version }} 静态版。Linux 全源码 latest 静态编入（glibc 动态）；Windows 用 MSYS2 ucrt64 预编译静态库，单文件 exe 只依赖系统 DLL。支持 HTTP(S)/FTP/SFTP/BitTorrent/Metalink、多源多连接、JSON/XML-RPC。"
+            echo
+            echo "## 平台"
+            echo "- Linux x86_64（TLS: OpenSSL，系统 CA）"
+            echo "- Linux aarch64（TLS: OpenSSL，系统 CA）"
+            echo "- Windows x86_64（TLS: WinTLS/Schannel，系统证书库）"
+            echo
+            echo "Windows 版使用 aria2 自带 WinTLS（Schannel），自动读 Windows 系统证书库，https 单文件直接用，不需要 ca-bundle.crt；不含 OpenSSL。"
+            echo
+            echo "NLS 已启用编译，但翻译文件不随单文件分发，界面回退英文。"
+            echo
+            echo "## 库版本（构建时实际版本）"
+            echo
+            echo "| 库 | 版本 | 来源 | 适用平台 |"
+            echo "|---|---|---|---|"
+            echo "| aria2 | ${{ inputs.version }} | 源码编译 | 全部 |"
+            cat lib-rows-x86_64-linux.md
+            cat lib-rows-x86_64-windows.md
+          } > ../release-body.md
+          cat ../release-body.md
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: aria2-${{ inputs.version }}
+          name: aria2 ${{ inputs.version }}
+          prerelease: ${{ inputs.prerelease }}
+          files: |
+            dist/aria2-*-linux
+            dist/aria2-*-windows.exe
+            dist/SHA256SUMS.txt
+          body_path: release-body.md
