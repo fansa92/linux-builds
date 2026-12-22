@@ -394,7 +394,8 @@ jobs:
             rm -f "/ucrt64/lib/lib$l.dll.a"
           done
           export CPPFLAGS="-I$prefix/include -I/ucrt64/include"
-          export CFLAGS="-O2 -Wno-error=incompatible-pointer-types"
+          # LIBWGET_STATIC: libwget 静态链入，避免头文件把 API 声明成 dllimport
+          export CFLAGS="-O2 -Wno-error=incompatible-pointer-types -DLIBWGET_STATIC"
           export LDFLAGS="-L$prefix/lib -L/ucrt64/lib -static"
           export PKG_CONFIG_PATH="$prefix/lib/pkgconfig:/ucrt64/lib/pkgconfig"
           export PKG_CONFIG="pkg-config --static"
