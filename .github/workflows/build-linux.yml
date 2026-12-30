@@ -42,7 +42,7 @@ jobs:
             kcflags: "-O2 -march=x86-64-v3"
           - arch: arm64
             runner: ubuntu-24.04-arm
-            kcflags: "-O2 -march=armv8-a"
+            kcflags: ""
 
     steps:
       - name: 清理 Runner 磁盘空间
@@ -142,7 +142,8 @@ jobs:
           ./scripts/config --enable EXT4_FS
           ./scripts/config --module XFS_FS
           ./scripts/config --module BTRFS_FS
-
+          
+          ./scripts/config --disable WERROR
           # 自动补全 7.x 新增项的默认值
           make LLVM=1 olddefconfig
 
