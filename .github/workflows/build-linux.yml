@@ -92,13 +92,17 @@ jobs:
       - name: 定制内核与模块选项
         working-directory: linux
         run: |
-          # --- 0. 清理签名证书与调试符号（防报错与极限瘦身） ---
+          # --- 0. 彻底关闭所有调试符号（防编出 -dbg 包与 .tar.zst 膨胀） ---
           ./scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
           ./scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
           ./scripts/config --disable DEBUG_INFO
-          ./scripts/config --enable DEBUG_INFO_NONE
+          ./scripts/config --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT
+          ./scripts/config --disable DEBUG_INFO_DWARF4
+          ./scripts/config --disable DEBUG_INFO_DWARF5
           ./scripts/config --disable DEBUG_INFO_BTF
+          ./scripts/config --enable DEBUG_INFO_NONE
           ./scripts/config --enable MODULE_COMPRESS_ZSTD
+
 
           # --- 1. 编译器优化与服务器调度取向 ---
           ./scripts/config --enable LTO_CLANG_THIN
@@ -146,6 +150,8 @@ jobs:
           ./scripts/config --disable WERROR
           # 自动补全 7.x 新增项的默认值
           make LLVM=1 olddefconfig
+          grep "DEBUG_INFO" .config
+
 
       - name: 编译并打包 (${{ inputs.pkg_format }} + 通用 .tar.zst)
         working-directory: linux
