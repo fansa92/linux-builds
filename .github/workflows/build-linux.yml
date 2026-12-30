@@ -128,7 +128,6 @@ jobs:
         run: |
           set -o pipefail
 
-          # 1. 通过 PATH 优先接管 clang，避免 CC="ccache clang" 带空格引发的规则解析冲突
           sudo /usr/sbin/update-ccache-symlinks
           export PATH="/usr/lib/ccache:$PATH"
           echo "当前 clang 路径: $(which clang)"
@@ -136,16 +135,21 @@ jobs:
           cd linux
           KERNEL_VER="${{ github.event.inputs.kernel_version }}"
 
-          # 2. 编译并打包，若失败则自动提取真实报错行
+          # 1. 先编译并打 .deb 包
           make -j$(nproc) LLVM=1 \
             KCFLAGS="${{ matrix.kcflags }}" \
             KDEB_PKGVERSION="${KERNEL_VER}-1" \
-            bindeb-pkg tarzst-pkg 2>&1 | tee build.log || {
+            bindeb-pkg 2>&1 | tee build.log || {
               echo "================ 定位到的真实报错 ================"
               grep -iE "error:|fatal:|killed|no space left" build.log | tail -n 30
               echo "=================================================="
               exit 1
             }
+
+          # 2. 再打通用 .tar.zst 包（直接复用上一步产物，无需重编）
+          make -j$(nproc) LLVM=1 \
+            KCFLAGS="${{ matrix.kcflags }}" \
+            tarzst-pkg
 
           echo "=== ccache 命中统计 ==="
           ccache -s
