@@ -129,19 +129,19 @@ jobs:
 
       - name: 编译并打包内核 (.deb & .tar.zst)
         env:
+          CCACHE_DIR: /home/runner/.cache/ccache
           CCACHE_SLOPPINESS: file_macro,time_macros,include_file_mtime,include_file_ctime
+          KBUILD_BUILD_TIMESTAMP: ''
         run: |
           set -o pipefail
-
-          sudo /usr/sbin/update-ccache-symlinks
-          export PATH="/usr/lib/ccache:$PATH"
-          echo "当前 clang 路径: $(which clang)"
 
           cd linux
           KERNEL_VER="${{ github.event.inputs.kernel_version }}"
 
-          # 1. 先编译并打 .deb 包
+          # 1. 先编译并打 .deb 包（显式指定 CC/HOSTCC，防止 dpkg-buildpackage 重置 PATH 导致 ccache 失效）
           make -j$(nproc) LLVM=1 \
+            CC="ccache clang" \
+            HOSTCC="ccache clang" \
             KCFLAGS="${{ matrix.kcflags }}" \
             KDEB_PKGVERSION="${KERNEL_VER}-1" \
             bindeb-pkg 2>&1 | tee build.log || {
@@ -151,8 +151,10 @@ jobs:
               exit 1
             }
 
-          # 2. 再打通用 .tar.zst 包（直接复用上一步产物，无需重编）
+          # 2. 再打通用 .tar.zst 包（必须保持 CC/HOSTCC 一致，才能直接复用上一步产物不重编）
           make -j$(nproc) LLVM=1 \
+            CC="ccache clang" \
+            HOSTCC="ccache clang" \
             KCFLAGS="${{ matrix.kcflags }}" \
             tarzst-pkg
 
@@ -167,7 +169,7 @@ jobs:
           rm -f dist/*-dbg_*.deb
           ls -lh dist/
 
-
+      
       - name: 制作 Alpine + 自定义内核双启动 ISO
         run: |
           set -e
