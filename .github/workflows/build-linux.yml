@@ -267,8 +267,8 @@ jobs:
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: "v${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }}-${{ github.run_number }}"
-          name: "Linux ${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }} (Kernel & Alpine ISO)"
+          tag_name: Linux-v${{ github.event.inputs.kernel_version }}
+          name: Linux-v${{ github.event.inputs.kernel_version }}
           files: release-files/*
           body: |
             - **内核版本**: `${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }}`
