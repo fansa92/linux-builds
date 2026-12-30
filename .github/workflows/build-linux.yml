@@ -126,24 +126,38 @@ jobs:
         env:
           CCACHE_SLOPPINESS: file_macro,time_macros,include_file_mtime,include_file_ctime
         run: |
+          set -o pipefail
+
+          # 1. 通过 PATH 优先接管 clang，避免 CC="ccache clang" 带空格引发的规则解析冲突
+          sudo /usr/sbin/update-ccache-symlinks
+          export PATH="/usr/lib/ccache:$PATH"
+          echo "当前 clang 路径: $(which clang)"
+
           cd linux
           KERNEL_VER="${{ github.event.inputs.kernel_version }}"
+
+          # 2. 编译并打包，若失败则自动提取真实报错行
           make -j$(nproc) LLVM=1 \
-            CC="ccache clang" \
-            HOSTCC="ccache clang" \
             KCFLAGS="${{ matrix.kcflags }}" \
             KDEB_PKGVERSION="${KERNEL_VER}-1" \
-            bindeb-pkg tarzst-pkg
+            bindeb-pkg tarzst-pkg 2>&1 | tee build.log || {
+              echo "================ 定位到的真实报错 ================"
+              grep -iE "error:|fatal:|killed|no space left" build.log | tail -n 30
+              echo "=================================================="
+              exit 1
+            }
 
           echo "=== ccache 命中统计 ==="
           ccache -s
 
-          # 整理内核产物到 dist 目录
+          # 3. 整理内核产物到 dist 目录
           cd ..
           mkdir -p dist
           mv linux-*.deb dist/ 2>/dev/null || true
           mv linux/linux-*.tar.zst dist/ 2>/dev/null || true
           rm -f dist/*-dbg_*.deb
+          ls -lh dist/
+
 
       - name: 制作 Alpine + 自定义内核双启动 ISO
         run: |
