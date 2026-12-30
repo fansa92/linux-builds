@@ -1,30 +1,16 @@
-name: Build Linux 7.x Kernel (AMD64 & ARM64)
+name: Build Custom Linux Kernel & Alpine ISO
 
 on:
   workflow_dispatch:
     inputs:
       kernel_version:
-        description: 'Linux 内核版本号 (例如 7.3.1 或 7.4)'
+        description: 'Linux 内核版本号（如 7.4 或 7.4.1）'
         required: true
-        default: '7.3.1'
+        default: '7.4'
       local_version:
-        description: '自定义版本后缀'
+        description: '内核自定义后缀'
         required: true
         default: '-cloud-custom'
-      debian_suite:
-        description: '用于提取精简配置的 Debian 分支'
-        type: choice
-        options:
-          - trixie
-          - bookworm
-        default: 'trixie'
-      pkg_format:
-        description: '主打包格式（默认都会同时生成通用 .tar.zst 压缩包）'
-        type: choice
-        options:
-          - deb
-          - rpm
-        default: 'deb'
 
 permissions:
   contents: write
@@ -45,31 +31,45 @@ jobs:
             kcflags: ""
 
     steps:
-      - name: 清理 Runner 磁盘空间
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
-          df -h
-
-      - name: 安装编译依赖与 Clang/LLVM 工具链
+      - name: 安装构建与打包依赖
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            build-essential bc bison flex gawk python3 pkg-config \
-            libssl-dev libelf-dev libdw-dev \
-            debhelper-compat dpkg-dev rsync kmod cpio zstd xz-utils git curl rpm \
-            clang lld llvm
+            build-essential bc bison flex libssl-dev libelf-dev libncurses-dev \
+            libdw-dev dwarves cpio zstd xz-utils rsync kmod debhelper dpkg-dev \
+            clang lld llvm ccache curl xorriso mtools
 
-      - name: 下载并解压 Linux 内核源码
+      - name: 恢复 ccache 编译缓存（官方 actions/cache）
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: kernel-ccache-${{ matrix.arch }}-${{ github.run_id }}
+          restore-keys: |
+            kernel-ccache-${{ matrix.arch }}-
+
+      - name: 初始化 ccache 配置
         run: |
-          MAJOR=$(echo "${{ inputs.kernel_version }}" | cut -d. -f1)
-          curl -fLO "https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${{ inputs.kernel_version }}.tar.xz"
-          tar -xf "linux-${{ inputs.kernel_version }}.tar.xz"
-          mv "linux-${{ inputs.kernel_version }}" linux
+          mkdir -p ~/.cache/ccache
+          ccache --set-config=cache_dir=~/.cache/ccache
+          ccache --set-config=max_size=2G
+          ccache --set-config=compression=true
+          ccache -z
 
-      - name: 自动获取 Debian 官方 Cloud 精简配置（方式一）
+      - name: 下载 Linux 内核源码
+        run: |
+          VER="${{ github.event.inputs.kernel_version }}"
+          MAJOR=$(echo "$VER" | cut -d. -f1)
+          URL="https://cdn.kernel.org/pub/linux/kernel/v${MAJOR}.x/linux-${VER}.tar.xz"
+          echo "正在下载内核源码: ${URL}"
+          curl -fL "$URL" -o linux.tar.xz
+          mkdir -p linux
+          tar -xf linux.tar.xz -C linux --strip-components=1
+          rm -f linux.tar.xz
+
+      - name: 自动获取 Debian 官方 Cloud 精简配置
         run: |
           ARCH="${{ matrix.arch }}"
-          SUITE="${{ inputs.debian_suite }}"
+          SUITE="trixie"
 
           PKG_PATH=$(curl -fsSL "https://deb.debian.org/debian/dists/${SUITE}/main/binary-${ARCH}/Packages.xz" \
             | xz -dc \
@@ -79,209 +79,180 @@ jobs:
             | awk '{print $2}')
 
           if [ -z "$PKG_PATH" ]; then
-            echo "未能从 Debian 源匹配到 cloud 内核，回退使用 Runner 默认配置"
-            cp /boot/config-$(uname -r) linux/.config
-          else
-            echo "正在下载: https://deb.debian.org/debian/${PKG_PATH}"
-            curl -fL "https://deb.debian.org/debian/${PKG_PATH}" -o cloud-kernel.deb
-            dpkg-deb -x cloud-kernel.deb ./debian-cloud
-            cp ./debian-cloud/boot/config-* linux/.config
-            rm -rf cloud-kernel.deb ./debian-cloud
+            echo "错误：未能从 Debian 源匹配到 cloud-${ARCH} 内核配置！"
+            exit 1
           fi
 
-      - name: 定制内核与模块选项
-        working-directory: linux
+          echo "正在下载: https://deb.debian.org/debian/${PKG_PATH}"
+          curl -fL "https://deb.debian.org/debian/${PKG_PATH}" -o cloud-kernel.deb
+          dpkg-deb -x cloud-kernel.deb ./debian-cloud
+          cp ./debian-cloud/boot/config-* linux/.config
+          rm -rf cloud-kernel.deb ./debian-cloud
+
+      - name: 定制内核选项与关闭调试符号
         run: |
-          # --- 0. 彻底关闭所有调试符号（防编出 -dbg 包与 .tar.zst 膨胀） ---
+          cd linux
+
+          # 1. 清空 Debian 签名证书路径并关闭警告报错
           ./scripts/config --set-str SYSTEM_TRUSTED_KEYS ""
           ./scripts/config --set-str SYSTEM_REVOCATION_KEYS ""
+          ./scripts/config --disable WERROR
+
+          # 2. 彻底关闭所有调试信息（防止编出 -dbg 包与 .tar.zst 膨胀）
           ./scripts/config --disable DEBUG_INFO
           ./scripts/config --disable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT
           ./scripts/config --disable DEBUG_INFO_DWARF4
           ./scripts/config --disable DEBUG_INFO_DWARF5
           ./scripts/config --disable DEBUG_INFO_BTF
           ./scripts/config --enable DEBUG_INFO_NONE
+
+          # 3. 启用 ThinLTO 与 ZSTD 模块压缩
+          ./scripts/config --enable LTO_CLANG_THIN
           ./scripts/config --enable MODULE_COMPRESS_ZSTD
 
+          # 4. 设置自定义版本后缀
+          ./scripts/config --set-str LOCALVERSION "${{ github.event.inputs.local_version }}"
 
-          # --- 1. 编译器优化与服务器调度取向 ---
-          ./scripts/config --enable LTO_CLANG_THIN
-          ./scripts/config --disable PREEMPT
-          ./scripts/config --enable PREEMPT_VOLUNTARY
-
-          # --- 2. Linux 7.x 新增核心特性 ---
-          ./scripts/config --module NET_SCH_CAKE          # 含 7.0+ cake_mq 多队列防缓冲膨胀
-          ./scripts/config --module TCP_CONG_ROCCET       # 7.4 移动网络低延迟拥塞控制
-          ./scripts/config --module STEAL_GOVERNOR        # 7.4 虚拟机 CPU 争用调节器
-
-          # --- 3. 代理、反代与现代网络协议 ---
-          ./scripts/config --enable TCP_CONG_BBR
-          ./scripts/config --enable DEFAULT_BBR
-          ./scripts/config --set-str DEFAULT_TCP_CONG "bbr"
-          ./scripts/config --enable NET_SCH_FQ
-          ./scripts/config --enable NET_SCH_FQ_CODEL
-          ./scripts/config --module TLS                   # kTLS 内核态 TLS 卸载
-          ./scripts/config --enable TUN
-          ./scripts/config --module WIREGUARD
-          ./scripts/config --module NF_TABLES
-          ./scripts/config --module NFT_TPROXY
-          ./scripts/config --module NFT_REDIR
-          ./scripts/config --module NETFILTER_XT_TARGET_TPROXY
-          ./scripts/config --enable MPTCP
-
-          # --- 4. 内存承压与异步 I/O ---
-          ./scripts/config --enable IO_URING
-          ./scripts/config --enable LRU_GEN
-          ./scripts/config --enable LRU_GEN_ENABLED
-          ./scripts/config --module ZRAM
-          ./scripts/config --enable ZRAM_WRITEBACK
-          ./scripts/config --enable CRYPTO_ZSTD
-
-          # --- 5. 容器、安全沙箱与跨发行版文件系统 ---
-          ./scripts/config --module OVERLAY_FS
-          ./scripts/config --enable USER_NS
-          ./scripts/config --enable SECURITY_LANDLOCK
-          ./scripts/config --enable SECURITY_APPARMOR
-          ./scripts/config --enable SECURITY_SELINUX
-          ./scripts/config --enable EXT4_FS
-          ./scripts/config --module XFS_FS
-          ./scripts/config --module BTRFS_FS
-          
-          ./scripts/config --disable WERROR
-          # 自动补全 7.x 新增项的默认值
+          # 更新配置并自动校验 DEBUG_INFO 是否彻底关闭
           make LLVM=1 olddefconfig
-          grep "DEBUG_INFO" .config
+          grep "DEBUG_INFO" .config || true
 
-
-      - name: 编译并打包 (${{ inputs.pkg_format }} + 通用 .tar.zst)
-        working-directory: linux
-        run: |
-          mkdir -p ../dist
-
-          # 1. 编译并打包发行版安装包 (.deb 或 .rpm)
-          if [ "${{ inputs.pkg_format }}" = "deb" ]; then
-            make -j$(nproc) LLVM=1 KCFLAGS="${{ matrix.kcflags }}" \
-              LOCALVERSION="${{ inputs.local_version }}" \
-              bindeb-pkg
-            mv ../linux-image-*.deb ../linux-headers-*.deb ../dist/ 2>/dev/null || true
-          else
-            make -j$(nproc) LLVM=1 KCFLAGS="${{ matrix.kcflags }}" \
-              LOCALVERSION="${{ inputs.local_version }}" \
-              binrpm-pkg
-            find ~/rpmbuild/RPMS -name "*.rpm" -exec mv {} ../dist/ \;
+          if grep -q "^CONFIG_DEBUG_INFO=y" .config; then
+            echo "错误：DEBUG_INFO 仍处于开启状态，终止编译！"
+            exit 1
           fi
 
-          # 2. 复用已编译产物，快速打包通用压缩包 (.tar.zst)
-          make -j$(nproc) LLVM=1 KCFLAGS="${{ matrix.kcflags }}" \
-            LOCALVERSION="${{ inputs.local_version }}" \
-            tarzst-pkg
-          mv linux-*.tar.zst ../dist/
+      - name: 编译并打包内核 (.deb & .tar.zst)
+        env:
+          CCACHE_SLOPPINESS: file_macro,time_macros,include_file_mtime,include_file_ctime
+        run: |
+          cd linux
+          KERNEL_VER="${{ github.event.inputs.kernel_version }}"
+          make -j$(nproc) LLVM=1 \
+            CC="ccache clang" \
+            HOSTCC="ccache clang" \
+            KCFLAGS="${{ matrix.kcflags }}" \
+            KDEB_PKGVERSION="${KERNEL_VER}-1" \
+            bindeb-pkg tarzst-pkg
 
-          # 3. 生成当前架构的 SHA256 校验文件
-          cd ../dist
+          echo "=== ccache 命中统计 ==="
+          ccache -s
+
+          # 整理内核产物到 dist 目录
+          cd ..
+          mkdir -p dist
+          mv linux-*.deb dist/ 2>/dev/null || true
+          mv linux/linux-*.tar.zst dist/ 2>/dev/null || true
+          rm -f dist/*-dbg_*.deb
+
+      - name: 制作 Alpine + 自定义内核双启动 ISO
+        run: |
+          set -e
+          if [ "${{ matrix.arch }}" = "amd64" ]; then
+            ALPINE_ARCH="x86_64"
+            GRUB_PKGS="grub-pc-bin grub-efi-amd64-bin"
+            CONSOLE_ARGS="console=tty0 console=ttyS0,115200"
+          else
+            ALPINE_ARCH="aarch64"
+            GRUB_PKGS="grub-efi-arm64-bin"
+            CONSOLE_ARGS="console=tty0 console=ttyAMA0,115200"
+          fi
+
+          sudo apt-get install -y ${GRUB_PKGS}
+
+          rm -rf iso_work
+          mkdir -p iso_work/rootfs iso_work/iso/boot/grub
+
+          # 1. 自动获取最新版 Alpine minirootfs
+          MINIROOTFS=$(curl -fsSL "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/${ALPINE_ARCH}/latest-releases.yaml" \
+            | grep -oE "alpine-minirootfs-[0-9.]+-${ALPINE_ARCH}\.tar\.gz" \
+            | head -n 1)
+          echo "正在下载 Alpine: ${MINIROOTFS}"
+          curl -fL "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/${ALPINE_ARCH}/${MINIROOTFS}" -o /tmp/alpine.tar.gz
+          sudo tar -xzf /tmp/alpine.tar.gz -C iso_work/rootfs
+
+          # 2. 解压刚编好的通用内核 .tar.zst
+          KERNEL_TAR=$(ls dist/linux-*.tar.zst | head -n 1)
+          sudo tar --zstd -xf "${KERNEL_TAR}" -C iso_work/rootfs
+
+          # 提取内核镜像（兼容 amd64 的 vmlinuz 与 arm64 的 vmlinux/Image）
+          KERNEL_IMG=$(ls iso_work/rootfs/boot/vmlinuz-* iso_work/rootfs/boot/vmlinux-* iso_work/rootfs/boot/Image* 2>/dev/null | head -n 1)
+          sudo cp "${KERNEL_IMG}" iso_work/iso/boot/vmlinuz
+          sudo rm -rf iso_work/rootfs/boot/*
+
+          # 3. chroot 补齐基础系统、kmod（支持 ZSTD 模块）和 SSH
+          sudo cp /etc/resolv.conf iso_work/rootfs/etc/resolv.conf
+          sudo chroot iso_work/rootfs /bin/sh -c '
+            apk update
+            apk add alpine-base openrc openssh kmod
+            echo "root:alpine" | chpasswd
+            sed -i "s/^#PermitRootLogin.*/PermitRootLogin yes/" /etc/ssh/sshd_config
+
+            cat <<EOF > /etc/network/interfaces
+          auto lo
+          iface lo inet loopback
+          auto eth0
+          iface eth0 inet dhcp
+          EOF
+
+            rc-update add devfs sysinit
+            rc-update add dmesg sysinit
+            rc-update add mdev sysinit
+            rc-update add networking default
+            rc-update add sshd default
+            rm -rf /var/cache/apk/*
+          '
+
+          # 4. 打包 initramfs
+          sudo ln -sf /sbin/init iso_work/rootfs/init
+          (cd iso_work/rootfs && sudo find . -print0 | sudo cpio --null -ov --format=newc 2>/dev/null | zstd -T0 -9 > ../../iso_work/iso/boot/initramfs.img)
+
+          # 5. 生成 GRUB 配置与 ISO
+          cat <<EOF > iso_work/iso/boot/grub/grub.cfg
+          set timeout=3
+          set default=0
+
+          menuentry "Alpine Linux (Kernel ${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }})" {
+              linux /boot/vmlinuz ${CONSOLE_ARGS}
+              initrd /boot/initramfs.img
+          }
+          EOF
+
+          ISO_NAME="alpine-${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }}-${{ matrix.arch }}.iso"
+          grub-mkrescue -o "dist/${ISO_NAME}" iso_work/iso
+          sudo rm -rf iso_work /tmp/alpine.tar.gz
+
+      - name: 生成校验和并列出产物
+        run: |
+          cd dist
           sha256sum * > "SHA256SUMS-${{ matrix.arch }}.txt"
           ls -lh
 
       - name: 上传构建产物
         uses: actions/upload-artifact@v4
         with:
-          name: kernel-${{ matrix.arch }}
+          name: build-artifacts-${{ matrix.arch }}
           path: dist/*
+          retention-days: 7
 
   release:
     name: Publish GitHub Release
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: 下载双架构产物
+      - name: 下载所有架构产物
         uses: actions/download-artifact@v4
         with:
-          path: release-assets
+          path: release-files
           merge-multiple: true
-
-      - name: 生成发行说明与模块清单
-        run: |
-          cat << 'EOF' > RELEASE_NOTES.md
-          ## Linux ${{ inputs.kernel_version }}${{ inputs.local_version }} (AMD64 & ARM64)
-
-          基于 Linux `${{ inputs.kernel_version }}` 主线源码与 Debian `${{ inputs.debian_suite }}` Cloud 精简配置，使用 **Clang/LLVM + ThinLTO** 原生双架构编译，面向服务器、反向代理与现代网络隧道场景优化。
-
-          ### 构建信息
-          * **内核版本**：`${{ inputs.kernel_version }}${{ inputs.local_version }}`
-          * **包含产物**：`${{ inputs.pkg_format }}` 安装包 + 通用 `.tar.zst` 压缩包 + `SHA256SUMS` 校验文件
-          * **编译器优化**：`LLVM=1` + `ThinLTO` + `ZSTD` 模块压缩（已剥离调试符号以控制体积）
-          * **指令集目标**：
-            * `amd64`: `-march=x86-64-v3`（适用于 Haswell / EPYC 及以上现代 x86 服务器）
-            * `arm64`: `-march=armv8-a`（通用 ARM64 云主机，如 Oracle ARM / AWS Graviton）
-
-          ---
-
-          ### 启用的核心模块与特性说明
-
-          #### 1. Linux 7.x 新增特性
-          * **CAKE MQ (`NET_SCH_CAKE`)**：支持多队列并行防缓冲膨胀（Bufferbloat），消除高并发网络下的单核锁瓶颈。
-          * **TCP ROCCET (`TCP_CONG_ROCCET`)**：7.4 新增，面向 4G/5G 移动网络的低延迟拥塞控制算法（模块按需加载）。
-          * **Steal Governor (`STEAL_GOVERNOR`)**：7.4 新增，降低共享 KVM VPS 宿主机 CPU 争用（Steal Time）带来的延迟抖动。
-          * **原生 AccECN 与 UDP 路径优化**：7.0+ 默认启用精确显式拥塞通知并精简 UDP 收发开销，提升 QUIC/HTTP3/WireGuard 吞吐。
-
-          #### 2. 代理、反代与网络协议栈
-          * **默认 BBR (`TCP_CONG_BBR` + `DEFAULT_BBR`)**：内置 BBR 并设为默认拥塞控制算法，配套 `FQ` / `FQ_CODEL` 队列。
-          * **kTLS (`TLS`)**：内核态 TLS 加解密卸载，配合 Nginx 等反代可显著降低大流量转发的 CPU 占用。
-          * **隧道与透明代理 (`WIREGUARD`, `TUN`, `NF_TABLES`, `NFT_TPROXY`, `NFT_REDIR`, `MPTCP`)**：完整支持 WireGuard、TUN 虚拟网卡、nftables 透明代理与多路径 TCP。
-
-          #### 3. 内存承压与异步 I/O
-          * **io_uring (`IO_URING`)**：现代高并发服务与代理内核的异步 I/O 引擎。
-          * **MGLRU (`LRU_GEN`)**：多代内存回收机制，高内存压力下减少锁竞争与卡顿。
-          * **Zram 增强 (`ZRAM` + `ZRAM_WRITEBACK` + `CRYPTO_ZSTD`)**：支持 Zstd 压缩内存及 7.0+ 压缩页直接回写后备磁盘，提升小内存 VPS 稳定性。
-
-          #### 4. 容器、安全与跨发行版支持
-          * **容器与沙箱 (`OVERLAY_FS`, `USER_NS`, `SECURITY_LANDLOCK`)**：完整支持 Docker / Podman / Incus 及 Landlock 无特权沙箱。
-          * **双安全框架 (`SECURITY_APPARMOR`, `SECURITY_SELINUX`)**：同时兼容 Debian/Ubuntu 与 RHEL/AlmaLinux/Fedora。
-          * **主流文件系统 (`EXT4_FS`, `XFS_FS`, `BTRFS_FS`)**：兼容各主流发行版根分区（含 XFS 7.0+ 在线自愈能力）。
-
-          ---
-
-          ### 快速安装指南
-
-          > **提示**：安装新内核后请保留原版内核作为 GRUB 兜底，确认重启正常后再清理旧版本。纯服务器无需安装 `headers` 包，可省去 100MB+ 空间。
-
-          **1. Debian / Ubuntu (`.deb`)：**
-          ```bash
-          sudo dpkg -i linux-image-${{ inputs.kernel_version }}${{ inputs.local_version }}_*.deb
-          sudo reboot
-          ```
-
-          **2. AlmaLinux / Rocky / Fedora (`.rpm`)：**
-          ```bash
-          sudo dnf install -y ./kernel-\${{ inputs.kernel_version }}*.rpm
-          sudo reboot
-          ```
-
-          **3. 通用发行版 / Arch / Alpine (`.tar.zst`)：**
-          ```bash
-          # 解压内核镜像与模块到根目录（含 /boot 与 /lib/modules）
-          sudo tar --zstd -xvf linux-${{ inputs.kernel_version }}${{ inputs.local_version }}-*.tar.zst -C /
-
-          # 生成 initramfs 并更新 GRUB（按发行版二选一）
-          # Debian/Ubuntu:
-          sudo update-initramfs -c -k ${{ inputs.kernel_version }}${{ inputs.local_version }} && sudo update-grub
-          # RHEL/AlmaLinux/Fedora:
-          sudo dracut --kver ${{ inputs.kernel_version }}${{ inputs.local_version }} && sudo grub2-mkconfig -o /boot/grub2/grub.cfg
-          ```
-
-          **推荐网络参数 (`/etc/sysctl.conf`)：**
-          ```ini
-          net.core.default_qdisc = cake
-          net.ipv4.tcp_congestion_control = bbr
-          ```
-          执行 `sudo sysctl -p` 生效，重启后通过 `uname -r` 验证当前内核版本。
-          EOF
 
       - name: 发布 Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: Linux-v${{ inputs.kernel_version }}
-          name: Linux-v${{ inputs.kernel_version }}
-          body_path: RELEASE_NOTES.md
-          files: release-assets/*
-
+          tag_name: "v${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }}-${{ github.run_number }}"
+          name: "Linux ${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }} (Kernel & Alpine ISO)"
+          files: release-files/*
+          body: |
+            - **内核版本**: `${{ github.event.inputs.kernel_version }}${{ github.event.inputs.local_version }}`
+            - **编译特性**: Clang/LLVM + ThinLTO + ZSTD 模块压缩 + 无调试符号 (`DEBUG_INFO_NONE`)
+            - **Alpine ISO 默认登录**: 用户名 `root`，密码 `alpine`（上生产环境请第一时间修改密码）
